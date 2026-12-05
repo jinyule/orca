@@ -193,6 +193,7 @@ export type JournalSubmissionInput = {
   /** Persist only the sender kind. */
   source?: Pick<AgentSessionMessageSource, 'kind'>
   options?: AgentSessionExecutionOptions
+  optionsAgent?: string
   targetSelection?: StructuredAgentSessionTargetSelection
 }
 

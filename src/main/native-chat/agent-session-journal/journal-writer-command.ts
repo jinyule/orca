@@ -142,7 +142,13 @@ export type JournalWriterInputOperation =
   | {
       kind: 'hold-unsent'
       fence: number
-      hold: { cause: 'hostRestarted' } | { cause: 'chatClosed'; select?: JournalSubmissionSelector }
+      hold:
+        | { cause: 'hostRestarted' }
+        | {
+            cause: 'chatClosed'
+            select?: JournalSubmissionSelector
+            returned?: AgentJournalDispatchRejection
+          }
       unrun?: true | JournalSubmissionSelector
     }
   | {

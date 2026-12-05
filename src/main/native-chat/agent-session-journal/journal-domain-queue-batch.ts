@@ -23,6 +23,7 @@ import {
 } from './journal-domain-queue-reads'
 import { JournalSqlScope } from './journal-sql-scope'
 import { insertJournalDomainQueueRow } from './journal-domain-queue-rows'
+import { applyJournalDomainSubmission } from './journal-domain-submission-admission'
 import type { JournalDomainSubmissionTarget } from './journal-domain-submission-records'
 import type { JournalSubmissionInput } from './journal-store-contracts'
 import type { JournalWriterOperation, JournalWriterTarget } from './journal-writer-command'
@@ -153,7 +154,7 @@ export function admitJournalQueueBatch(
     new JournalSqlScope(db, target.sessionId, target.epoch),
     facts.send
   )
-  if (work.blocked || !work.record || work.record.pendingProviderSwitch) {
+  if (work.blocked || !work.record) {
     refuseBatch('unavailable')
   }
   if (work.prompts.length) {
@@ -194,23 +195,86 @@ export function admitJournalQueueBatch(
   const cards = rows.map(({ card }) => card)
   const compatible = queueBatchCompatibility(
     cards,
-    work.record.providerSwitchedAt,
-    operation.picksApply ? work.record.provider : undefined
+    work.record.provider,
+    operation.picksApply === true
   )
   if (compatible.block) {
     refuseBatch(compatible.block)
   }
-  const { options } = compatible
-  const body = combinedQueueBody(cards)
-  const input: JournalSubmissionInput = {
-    clientMessageId,
-    fence,
-    origin: 'client',
-    handoverRecorded: true,
-    queuedMessageId: `queue-batch:${clientMessageId}`,
-    body,
-    payloadFingerprint: agentSessionSendBodyFingerprint(target.sessionId, body),
-    ...(options ? { options } : {})
+  const rowById = new Map(rows.map((row) => [row.card.messageId, row]))
+  return compatible.runs.map((run, index) => {
+    const runRows = run.cards.map((card) => rowById.get(card.messageId)!)
+    const runClientMessageId = index === 0 ? clientMessageId : `${clientMessageId}:split:${index}`
+    const single = runRows.length === 1
+    const body = single ? run.cards[0]!.body : combinedQueueBody(run.cards)
+    const input: JournalSubmissionInput = {
+      clientMessageId: runClientMessageId,
+      fence,
+      origin: 'client',
+      handoverRecorded: true,
+      queuedMessageId: single ? run.cards[0]!.messageId : `queue-batch:${runClientMessageId}`,
+      body,
+      payloadFingerprint: single
+        ? run.cards[0]!.fingerprint
+        : agentSessionSendBodyFingerprint(target.sessionId, body),
+      ...(run.options ? { options: run.options } : {}),
+      ...(operation.picksApply && run.targetSelection
+        ? { targetSelection: run.targetSelection }
+        : {})
+    }
+    return { input, rows: single ? undefined : runRows }
+  })
+}
+
+export function applyJournalDomainQueueBatch(
+  db: Database.Database,
+  stateDirectory: string,
+  target: JournalWriterTarget,
+  operation: Extract<JournalWriterOperation, { kind: 'queue-batch' }>,
+  facts: JournalWriterHostFacts,
+  savedAt: number
+) {
+  const runs = admitJournalQueueBatch(db, target, operation, facts, savedAt)
+  let combined: ReturnType<typeof applyJournalDomainSubmission> | undefined
+  for (const run of runs) {
+    const next = applyJournalDomainSubmission(
+      db,
+      stateDirectory,
+      target,
+      { kind: 'submission', input: run.input },
+      facts,
+      savedAt,
+      run.rows
+    )
+    combined = combined
+      ? {
+          ...next,
+          coordinates: [...combined.coordinates, ...next.coordinates],
+          items: [...combined.items, ...next.items],
+          removedItemIds: [...combined.removedItemIds, ...next.removedItemIds],
+          receipts: [...combined.receipts, ...next.receipts],
+          cards: [...combined.cards, ...next.cards],
+          ...(combined.insertedItemIds || next.insertedItemIds
+            ? {
+                insertedItemIds: [
+                  ...(combined.insertedItemIds ?? []),
+                  ...(next.insertedItemIds ?? [])
+                ]
+              }
+            : {}),
+          ...(combined.referencedUploads || next.referencedUploads
+            ? {
+                referencedUploads: [
+                  ...(combined.referencedUploads ?? []),
+                  ...(next.referencedUploads ?? [])
+                ]
+              }
+            : {})
+        }
+      : next
   }
-  return { input, rows }
+  if (!combined) {
+    throw new Error('queue batch produced no submissions')
+  }
+  return combined
 }

@@ -43,6 +43,8 @@ export type QueuedMessageRow = {
    *  it. Null on cards from builds before it was recorded, which read as queued before any Stop. */
   queuedAt: AgentJournalCursor | null
   options?: AgentSessionExecutionOptions
+  /** Agent whose options were captured on this card; mismatch drops stale options after a switch. */
+  optionsAgent?: string
   targetSelection?: StructuredAgentSessionTargetSelection
   deliveryMode?: 'queue' | 'steer'
   /** Absent only on rows admitted before the single-list format. */

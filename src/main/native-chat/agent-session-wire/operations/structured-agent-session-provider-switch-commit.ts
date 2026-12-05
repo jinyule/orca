@@ -1,13 +1,19 @@
-// Commit a staged or immediate in-chat harness switch once the outgoing harness owes no work.
+// Commit an in-chat harness switch at delivery handover once the outgoing harness owes no work.
 
-import { isAgentSessionProviderSwitchReleased } from '../../../../shared/agent-session/lifecycle/provider-switch/agent-session-provider-switch-release'
+import type { AgentJournalSubmission } from '../../../../shared/agent-session/journal/agent-session-journal-types'
+import {
+  agentSessionFailureFact,
+  providerDiagnostic
+} from '../../../../shared/agent-session/failures/agent-session-failure'
+import { agentSessionFailureWords } from '../../../../shared/agent-session/failures/agent-session-failure-words'
 import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import type { AgentSessionAccountHome } from '../../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
 import type { StructuredAgentId } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
 import {
-  attachParamsForRecord,
-  resettleOpenStructuredAgentSessionConversation
-} from '../host/structured-agent-session-conversation-open'
+  restoreJournalSqlFailure,
+  type JournalWriterSettled
+} from '../../agent-session-journal/journal-sql-failure'
+import { attachParamsForRecord } from '../host/structured-agent-session-conversation-open'
 import type {
   StructuredAgentSessionHostDeps,
   StructuredAgentSessionHostSession
@@ -18,15 +24,9 @@ import { structuredAgentSessionChildOwesWork } from '../recovery/structured-agen
 import type { StructuredAgentSessionMutationContext } from './structured-agent-session-mutation-context'
 import * as switchRecord from '../../../runtime/agent-session/records/agent-session-record-provider-switch'
 import {
-  holdProviderSwitchQueuedTurns,
-  pickedSendTakenBack
-} from '../delivery/structured-agent-session-queued-pause'
-import {
   appendHarnessSwitchDivider,
   buildProviderSwitchHandoff,
-  ensureCommittedProviderSwitchDivider,
-  hasConversationHistorySinceClear,
-  queuedPickPermissionMode
+  hasConversationHistorySinceClear
 } from './structured-agent-session-provider-handoff'
 
 export type ProviderSwitchHostContext = Pick<
@@ -123,10 +123,12 @@ export async function commitProviderSwitchOnRecord(
   )
   const hadDividerId = previousHandoff?.dividerItemId
   const dividerItemId =
-    hasHistory && fromProvider !== target.provider
+    hasHistory && !restorePrevious && fromProvider !== target.provider
       ? (hadDividerId ?? `harness-switch:${session.journal.cursor().sequence}`)
       : undefined
   const switchBoundaryOperationId = `switch:${now}:${target.provider}`
+  // Use physicalCursor so imported transcripts match the physical epoch for late-dispatch guards.
+  const switchedAtPosition = session.journal.physicalCursor()
   const handoff =
     hasHistory && !restorePrevious
       ? buildProviderSwitchHandoff({
@@ -136,13 +138,10 @@ export async function commitProviderSwitchOnRecord(
           targetProvider: target.provider,
           dividerItemId,
           switchBoundaryOperationId,
+          switchedAtPosition,
           now
         })
       : undefined
-  // Hold pre-switch queued submissions/cards before committing the switch so a failed hold never leaves them runnable on the new provider.
-  const heldQueuedTurns = await holdProviderSwitchQueuedTurns(session.journal, record)
-  // Use physicalCursor so imported transcripts match the physical epoch stored on queued cards.
-  const switchedAtPosition = session.journal.physicalCursor()
   const updated = await context.deps.store.updateRecord(sessionId, {
     kind: 'commit-provider-switch',
     commit: {
@@ -152,7 +151,6 @@ export async function commitProviderSwitchOnRecord(
       permissionMode: target.permissionMode,
       handoff,
       ...(restorePrevious ? { restorePrevious: true } : { switchBoundaryOperationId }),
-      switchedAtPosition,
       now
     }
   })
@@ -163,8 +161,8 @@ export async function commitProviderSwitchOnRecord(
       expectedRuntimeFence: updated.lease.runtimeFence
     })
   }
-  let publishedJournal = heldQueuedTurns
-  if (hasHistory && dividerItemId) {
+  let publishedJournal = false
+  if (hasHistory && !restorePrevious && dividerItemId) {
     await appendHarnessSwitchDivider(session.journal, {
       dividerItemId,
       fromProvider,
@@ -173,7 +171,7 @@ export async function commitProviderSwitchOnRecord(
       fence: updated.lease.runtimeFence
     })
     publishedJournal = true
-  } else if (hadDividerId && fromProvider === target.provider) {
+  } else if (restorePrevious && hadDividerId) {
     await session.journal.appendTombstone(
       { provider: 'orca', clientMessageId: hadDividerId },
       { fence: updated.lease.runtimeFence }
@@ -187,127 +185,41 @@ export async function commitProviderSwitchOnRecord(
   return updated
 }
 
-/** Applies a staged pendingProviderSwitch once the previous harness's turn has finished. */
-export async function commitPendingStructuredAgentSessionProviderSwitch(
-  context: ProviderSwitchHostContext,
-  sessionId: string,
-  options?: { reconcile?: boolean }
-): Promise<boolean> {
-  let record = context.deps.store.getRecord(sessionId)
-  const session = context.sessions.get(sessionId)
-  if (record && session && (await ensureCommittedProviderSwitchDivider(session.journal, record))) {
-    context.publish(sessionId, session.journal)
-  }
-  if (!record?.pendingProviderSwitch || !session) {
-    return false
-  }
-  // Unreleased, a switch staged by an earlier build is dropped and the chat stays on its agent, as
-  // it does when a Stop, restart or failure took a picked send back.
-  if (
-    !(context.deps.isProviderSwitchReleased?.() ?? isAgentSessionProviderSwitchReleased()) ||
-    !hostSupportsTargetAgent(context.deps, record, record.pendingProviderSwitch.provider) ||
-    (await pickedSendTakenBack(session.journal, record.pendingProviderSwitch))
-  ) {
-    await context.deps.store.updateRecord(sessionId, {
-      kind: 'clear-pending-provider-switch',
-      now: context.now()
+export async function failSwitchSubmission(
+  session: StructuredAgentSessionHostSession,
+  fence: number,
+  submission: AgentJournalSubmission,
+  reason: string
+): Promise<void> {
+  const detail = providerDiagnostic(reason, 'person')
+  const words = agentSessionFailureWords(
+    agentSessionFailureFact('providerRejected', {
+      ...(detail ? { detail } : {}),
+      neverReachedAgent: true
+    }),
+    { surface: 'rejection' }
+  )
+  if (submission.queuedMessageId !== undefined) {
+    await session.journal.resolveDispatch({
+      clientMessageId: submission.clientMessageId,
+      fence,
+      state: 'rejected',
+      ...words
     })
-    context.publishWorkChanged(sessionId)
-    return false
+    return
   }
-  // After a crash during a running turn, reconcile the dead live lease and resettle interrupted
-  // sends before checking whether work is still owed so the staged switch can commit cleanly.
-  if (
-    options?.reconcile &&
-    !session.child &&
-    record.lease.unreconciled &&
-    context.reconcileLeases
-  ) {
-    await context.reconcileLeases(sessionId)
-    await resettleOpenStructuredAgentSessionConversation(context.deps, sessionId, session)
-    record = context.deps.store.getRecord(sessionId)
-    if (!record?.pendingProviderSwitch) {
-      return false
+  const commit = await session.journal.write({
+    kind: 'hold-unsent',
+    fence,
+    hold: {
+      cause: 'chatClosed',
+      select: { only: { clientMessageId: submission.clientMessageId, fence: submission.fence } },
+      returned: words
     }
-  }
-  if (await sessionOwesWorkForProviderSwitch(context, sessionId, session)) {
-    return false
-  }
-  if (session.child) {
-    await context.stopAgent(sessionId, { cause: 'evict', resting: true })
-  }
-  const latest = context.deps.store.getRecord(sessionId)
-  const pending = latest?.pendingProviderSwitch
-  if (
-    !latest ||
-    !pending ||
-    latest.rewind?.phase === 'prepared' ||
-    latest.rewind?.phase === 'provider-succeeded' ||
-    session.child !== null ||
-    latest.lease.ownerProcess !== null ||
-    latest.lease.claimStatus !== 'released' ||
-    (await sessionOwesWorkForProviderSwitch(context, sessionId, session))
-  ) {
-    return false
-  }
-  await commitProviderSwitchOnRecord(context, sessionId, session, latest, {
-    provider: pending.provider,
-    accountHome: pending.accountHome,
-    options: pending.options,
-    // A live downgrade after a queued pick staged holds through its commit.
-    permissionMode: pending.forSubmission
-      ? queuedPickPermissionMode(pending.provider, pending.permissionMode, latest.permissionMode)
-      : pending.permissionMode
   })
-  return true
-}
-
-export function createHostProviderSwitchHooks(
-  input: Pick<
-    ProviderSwitchHostContext,
-    'deps' | 'sessions' | 'serialize' | 'stopAgent' | 'startFlights' | 'reconcileLeases'
-  > & {
-    openConversation: ProviderSwitchHostContext['openConversation']
-    clientDelivery: {
-      subscribers: { publish: ProviderSwitchHostContext['publish'] }
-      publishGenerationEnded: ProviderSwitchHostContext['publishWorkChanged']
-      readChildWork: ProviderSwitchHostContext['readChildWork']
-      childWorkOpen: ProviderSwitchHostContext['childWorkOpen']
-      readStopping: ProviderSwitchHostContext['readStopping']
-    }
-  }
-) {
-  const getContext = (): ProviderSwitchHostContext => ({
-    deps: input.deps,
-    sessions: input.sessions,
-    serialize: input.serialize,
-    openConversation: input.openConversation,
-    publish: (id, journal) => input.clientDelivery.subscribers.publish(id, journal),
-    publishWorkChanged: (id) => input.clientDelivery.publishGenerationEnded(id),
-    readChildWork: input.clientDelivery.readChildWork,
-    childWorkOpen: input.clientDelivery.childWorkOpen,
-    readStopping: input.clientDelivery.readStopping,
-    stopAgent: input.stopAgent,
-    ...(input.startFlights ? { startFlights: input.startFlights } : {}),
-    ...(input.reconcileLeases ? { reconcileLeases: input.reconcileLeases } : {}),
-    now: () => input.deps.now?.() ?? Date.now()
-  })
-  return {
-    commitPendingProviderSwitch: (sessionId: string, options?: { reconcile?: boolean }) => {
-      const record = input.deps.store.getRecord(sessionId)
-      return record?.pendingProviderSwitch || record?.providerHandoff?.dividerItemId
-        ? commitPendingStructuredAgentSessionProviderSwitch(getContext(), sessionId, options)
-        : Promise.resolve(false)
-    },
-    clearProviderHandoff: async (sessionId: string): Promise<void> => {
-      const ctx = getContext()
-      if (!ctx.deps.store.getRecord(sessionId)?.providerHandoff) {
-        return
-      }
-      await ctx.deps.store.updateRecord(sessionId, {
-        kind: 'clear-provider-handoff',
-        now: ctx.now()
-      })
-    }
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: hold-unsent returns the settled newest sequence or writer failure.
+  const result = commit.value as JournalWriterSettled<number | null>
+  if ('failure' in result) {
+    throw restoreJournalSqlFailure(result.failure)
   }
 }

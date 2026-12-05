@@ -202,7 +202,8 @@ it('keeps provider-ambiguous batches out of the queue and never dispatches the r
 
 it('sends returned cards without options superseded by a provider switch', async () => {
   const finish = await seedQueue(['one', 'two'].map(hostTestMessage), (index) => ({
-    options: { model: index === 0 ? 'old-model-a' : 'old-model-b' }
+    options: { model: index === 0 ? 'old-model-a' : 'old-model-b' },
+    optionsAgent: 'codex'
   }))
   await finish()
   const current = rig!
@@ -219,14 +220,18 @@ it('sends returned cards without options superseded by a provider switch', async
       expect((await journal().queuedMessages.get(id))?.state).toBe('returned')
     )
   }
-  const fields = { agent: 'claude' as const }
-  expect(
-    await current.host.mutations.switchProvider(QUEUED_RIG_CALLER, {
-      ...fields,
-      envelope: current.envelope(fields, 'agentSession.switchProvider', hostTestOperationId()),
-      accountHome: { variable: 'CLAUDE_CONFIG_DIR', path: '/fixture/claude' }
-    })
-  ).toMatchObject({ ok: true })
+  await current.host
+    .collaboratorsForTests()
+    .lifetime.stopAgent(SESSION, { cause: 'evict', resting: true })
+  await current.store.updateRecord(SESSION, {
+    kind: 'commit-provider-switch',
+    commit: {
+      provider: 'claude',
+      accountHome: { variable: 'CLAUDE_CONFIG_DIR', path: '/fixture/claude' },
+      switchBoundaryOperationId: 'switch-batch',
+      now: HOST_TEST_NOW
+    }
+  })
   await eventually(() => expect(current.store.getRecord(SESSION)?.provider).toBe('claude'))
   expect(await sendAll(await snapshot())).toMatchObject({ ok: true })
   await eventually(() => expect(current.dispatch).toHaveBeenCalledTimes(4))

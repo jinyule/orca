@@ -24,6 +24,7 @@ export type JournalQueueChange =
       queuedAt: AgentJournalCursor | null
       holdReason?: string
       options?: AgentSessionExecutionOptions
+      optionsAgent?: string
       targetSelection?: StructuredAgentSessionTargetSelection
       deliveryMode?: 'queue' | 'steer'
       unattended?: boolean

@@ -133,6 +133,7 @@ export type JournalSubmissionRow = JournalRowBase & {
   source?: { kind: string }
   /** Apply accepted execution choices at handover; ignore unknown legacy option keys. */
   options?: AgentSessionExecutionOptions
+  targetSelection?: journalTypes.AgentJournalSubmission['targetSelection']
 }
 
 export type JournalSubmissionOrigin = 'client' | 'host'

@@ -40,6 +40,12 @@ export type JournalDomainSubmissionAdmission = {
   origin: 'client' | 'host' | null
   sourceKind: string | null
   options: AgentSessionExecutionOptions | null
+  optionsAgent?: string
+  targetSelection?: {
+    agent: string
+    options?: Readonly<Record<string, string>>
+    permissionMode?: string
+  }
 }
 
 export type JournalDomainSubmissionHandover = {

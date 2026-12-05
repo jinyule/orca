@@ -418,6 +418,12 @@ export type AgentJournalSubmission = {
   /** Immutable choices captured on acceptance and applied when the agent is handed the message;
    *  absent on older submissions. The host's alone: clients ignore it. */
   options?: AgentSessionExecutionOptions
+  /** Target harness selection for send-bound switching at handover; older builds strip it. */
+  targetSelection?: {
+    agent: string
+    options?: Readonly<Record<string, string>>
+    permissionMode?: string
+  }
 }
 /** Durable answer to "did my send land?", keyed by client message id. Only an
  *  `accepted` dispatch mints one, and it outlives the journal tail. */

@@ -11,6 +11,8 @@ export type JournalSendAdmission = {
   fromAgent: boolean
   deliveryMode: 'queue' | 'steer'
   queueOnly?: true
+  /** Switching send while the chat owes work (e.g. open dispatch) waits as a card so worker replies pass. */
+  queueIfOwed?: true
   continuationOfTurnItemId?: string
   continuationMode?: 'usage-limit' | 'failed-turn'
   expectedContinuationLaunch?: JournalContinuationLaunch

@@ -44,13 +44,10 @@ import {
   type AgentSessionUserNameWrite
 } from './agent-session-record-conversation-name'
 import {
-  clearAgentSessionPendingProviderSwitch,
   clearAgentSessionProviderHandoff,
   commitAgentSessionProviderSwitch,
-  stageAgentSessionPendingProviderSwitch,
   type AgentSessionProviderSwitchCommit
 } from './agent-session-record-provider-switch'
-import type { AgentSessionPendingProviderSwitch } from '../../../../shared/agent-session/lifecycle/provider-switch/agent-session-provider-switch'
 
 type WithoutRecord<F extends (...args: never[]) => unknown> = Omit<Parameters<F>[0], 'record'>
 
@@ -102,10 +99,8 @@ export type AgentSessionRecordCommand =
     }
   | { kind: 'exit-observed'; fence: number; observedAt: number }
   | { kind: 'pooled-run-part-ended'; workload: string }
-  | { kind: 'stage-provider-switch'; pending: AgentSessionPendingProviderSwitch; now: number }
-  | { kind: 'clear-pending-provider-switch'; now: number }
   | { kind: 'commit-provider-switch'; commit: AgentSessionProviderSwitchCommit }
-  | { kind: 'clear-provider-handoff'; now: number; expectedSwitchFence?: number | null }
+  | { kind: 'clear-provider-handoff'; now: number; expectedSwitchBoundary?: string | null }
 
 export type AgentSessionRecordCommandResult<C extends AgentSessionRecordCommand> = C extends {
   kind: 'user-name'
@@ -230,19 +225,14 @@ export function applyAgentSessionRecordCommand(
     case 'pooled-run-part-ended':
       next = withEndedPooledRunPart(record, command.workload)
       break
-    case 'stage-provider-switch':
-      next = stageAgentSessionPendingProviderSwitch(record, command.pending, command.now)
-      break
-    case 'clear-pending-provider-switch':
-      next = clearAgentSessionPendingProviderSwitch(record, command.now)
-      break
     case 'commit-provider-switch':
       next = commitAgentSessionProviderSwitch(record, command.commit)
       break
     case 'clear-provider-handoff':
       next =
-        command.expectedSwitchFence === undefined ||
-        command.expectedSwitchFence === (record.providerSwitchedAtFence ?? null)
+        command.expectedSwitchBoundary === undefined ||
+        command.expectedSwitchBoundary ===
+          (record.providerHandoff?.switchBoundaryOperationId ?? null)
           ? clearAgentSessionProviderHandoff(record, command.now)
           : record
       break

@@ -69,7 +69,7 @@ export async function settleStructuredAgentSessionLateDispatch(
         context.sealEventSink(input.sessionId)
         const handover = await session.journal.settleLateDispatch(settlement)
         const record = context.deps.store.getRecord(input.sessionId)
-        const switchedAt = record?.providerSwitchedAt
+        const switchedAt = record?.providerHandoff?.switchedAtPosition
         if (
           !handover ||
           !record?.providerHandoff ||
@@ -85,7 +85,7 @@ export async function settleStructuredAgentSessionLateDispatch(
         if (body?.kind === 'message' && !body.command && !isPromptCommand(body)) {
           await context.deps.store.updateRecord(input.sessionId, {
             kind: 'clear-provider-handoff',
-            expectedSwitchFence: record.providerSwitchedAtFence ?? null,
+            expectedSwitchBoundary: record.providerHandoff.switchBoundaryOperationId ?? null,
             now: context.now()
           })
         }

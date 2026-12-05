@@ -64,6 +64,7 @@ const queuedChange = lazyZodSchema(() =>
     queuedAt: z.object({ epoch: value, sequence: value }).nullable(),
     holdReason: value,
     options: legacyOptions,
+    optionsAgent: value,
     targetSelection: targetSelection.optional(),
     attempt: value,
     deliveryMode: value,
@@ -136,7 +137,8 @@ const createCommonRows = () => {
         .object({ turnItemId: value, resetsAt: value, resetFromSwitch: value })
         .optional(),
       source: z.object({ kind: value }).optional(),
-      options: legacyOptions
+      options: legacyOptions,
+      targetSelection: targetSelection.optional()
     }),
     z.object({
       ...envelope,

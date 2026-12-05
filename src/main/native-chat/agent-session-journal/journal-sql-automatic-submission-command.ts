@@ -70,7 +70,7 @@ export function applyJournalSqlAutomaticSubmissionCommand(
   const { card, steer } = selected
   const effectiveCardOptions = card
     ? queuedCardTurnOptions(card, selection.cardPicksApply === true, {
-        providerSwitchedAt: selection.ignoreCardOptionsBefore
+        provider: selection.currentAgent
       })
     : undefined
   if (
@@ -120,7 +120,8 @@ export function applyJournalSqlAutomaticSubmissionCommand(
           ...(card.body.from?.kind === 'agent' ? { source: { kind: 'agent' as const } } : {}),
           body: card.body,
           payloadFingerprint: card.fingerprint,
-          ...(effectiveCardOptions !== undefined ? { options: effectiveCardOptions } : {})
+          ...(effectiveCardOptions !== undefined ? { options: effectiveCardOptions } : {}),
+          ...(card.targetSelection ? { targetSelection: card.targetSelection } : {})
         }
       },
       facts,

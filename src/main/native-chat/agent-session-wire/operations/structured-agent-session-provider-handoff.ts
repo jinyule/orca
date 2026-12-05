@@ -8,6 +8,7 @@ import {
 import { agentJournalSubmissionKey } from '../../../../shared/agent-session/journal/agent-session-journal-item-key'
 import {
   AGENT_SESSION_HARNESS_SWITCHED_PRESENTATION,
+  type AgentSessionJournalPosition,
   type AgentSessionProviderHandoff
 } from '../../../../shared/agent-session/lifecycle/provider-switch/agent-session-provider-switch'
 import {
@@ -59,6 +60,7 @@ export function buildProviderSwitchHandoff(args: {
   targetProvider: StructuredAgentId
   dividerItemId: string | undefined
   switchBoundaryOperationId: string
+  switchedAtPosition?: AgentSessionJournalPosition
   now: number
 }): AgentSessionProviderHandoff {
   const { record, previousHandoff, fromProvider, targetProvider, dividerItemId, now } = args
@@ -79,6 +81,7 @@ export function buildProviderSwitchHandoff(args: {
     fromProvider,
     toProvider: targetProvider,
     switchedAt: now,
+    ...(args.switchedAtPosition ? { switchedAtPosition: args.switchedAtPosition } : {}),
     ...(dividerItemId ? { dividerItemId } : {}),
     ...(preservedHandleChain ? { previousHandleChain: preservedHandleChain } : {}),
     ...(preservedContextBoundary ? { previousContextBoundary: preservedContextBoundary } : {}),
@@ -201,28 +204,6 @@ export async function appendHarnessSwitchDivider(
     },
     { fence: args.fence, turnScope: AGENT_JOURNAL_THREAD_SCOPE }
   )
-}
-
-/** Heals a divider omitted if the process crashed between committing the switch record and appending the divider. */
-export async function ensureCommittedProviderSwitchDivider(
-  journal: AgentSessionJournal,
-  record: AgentSessionRecord
-): Promise<boolean> {
-  const handoff = record.providerHandoff
-  if (
-    !handoff?.dividerItemId ||
-    (await journal.reads.itemBody(agentJournalSubmissionKey(handoff.dividerItemId)))
-  ) {
-    return false
-  }
-  await appendHarnessSwitchDivider(journal, {
-    dividerItemId: handoff.dividerItemId,
-    fromProvider: handoff.fromProvider,
-    toProvider: record.provider,
-    toModel: record.options?.model,
-    fence: record.lease.runtimeFence
-  })
-  return true
 }
 
 export async function hasConversationHistorySinceClear(

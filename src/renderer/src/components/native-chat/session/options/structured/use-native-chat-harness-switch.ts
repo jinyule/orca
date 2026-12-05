@@ -46,7 +46,7 @@ export function useNativeChatHarnessSwitch(args: {
   sessionId: string
   target: RuntimeClientTarget
   activeAgent: string
-  pendingSwitch: AgentSessionPendingProviderSwitchSummary | null
+  pendingSwitch?: AgentSessionPendingProviderSwitchSummary | null
   fence: number | null
   worktreeId?: string
   transportEnabled: boolean

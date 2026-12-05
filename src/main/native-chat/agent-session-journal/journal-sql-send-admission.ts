@@ -196,7 +196,7 @@ export function applyJournalSqlSendAdmission(
       staleMail = queue && next.kind === 'selected' && next.owed === 'stale'
     }
   }
-  if (input.targetSelection) {
+  if (operation.queueIfOwed) {
     queue = true
   }
   if (failedTurn && queue) {
@@ -248,6 +248,7 @@ export function applyJournalSqlSendAdmission(
           messageId: id,
           body: input.body,
           options: input.options,
+          ...(input.optionsAgent ? { optionsAgent: input.optionsAgent } : {}),
           targetSelection: input.targetSelection,
           deliveryMode: operation.deliveryMode,
           unattended: !operation.fromPerson,
@@ -279,11 +280,17 @@ export function applyJournalSqlSendAdmission(
     return empty({ kind: 'immediate' })
   }
   const settled = settleCarried()
+  const directOptions =
+    input.targetSelection?.options !== undefined
+      ? Object.keys(input.targetSelection.options).length > 0
+        ? input.targetSelection.options
+        : undefined
+      : input.options
   const result = applyJournalDomainSubmission(
     db,
     stateDirectory,
     target,
-    { kind: 'submission', input },
+    { kind: 'submission', input: { ...input, options: directOptions } },
     facts,
     savedAt
   )

@@ -1,6 +1,5 @@
 // Open conversations with queued sends always need delivery; opening also wakes leftover recovery.
 
-import { pickStillResolving } from './structured-agent-session-queued-pause'
 import { isQueuedAgentJournalSubmission } from '../../../../shared/agent-session/requests/agent-session-queued-submission'
 import { hostStructuredAgentSessionCurrentWork } from '../observations/structured-agent-session-host-current-work'
 import { readHostStructuredAgentSessionWork } from '../observations/structured-agent-session-read-work'
@@ -46,7 +45,7 @@ import type { StructuredAgentSessionAcquireAborts } from '../startup/structured-
 import type { StructuredAgentSessionStopEnding } from '../termination/structured-agent-session-host-stop-event'
 import { settleStructuredAgentSessionLeftovers } from '../termination/structured-agent-session-leftover-settlement'
 import { createStructuredAgentSessionRanRecorder } from '../options/structured-agent-session-ran-options'
-import { createHostProviderSwitchHooks } from '../operations/structured-agent-session-provider-switch'
+import { createHostProviderSwitchHooks } from '../operations/structured-agent-session-queued-target-commit'
 import { createHostDeliveryAfterCommit } from './structured-agent-session-delivery-after-commit'
 
 export type StructuredAgentSessionConversationDelivery = {
@@ -132,10 +131,16 @@ export function createStructuredAgentSessionConversationDelivery(input: {
     stopOutgrownAgent: (sessionId, onlyIf) =>
       input.stopAgent(sessionId, { cause: 'evict', resting: true, ...(onlyIf ? { onlyIf } : {}) })
   })
-  const { commitPendingProviderSwitch, clearProviderHandoff } = createHostProviderSwitchHooks({
+  const {
+    switchForSubmission,
+    clearProviderHandoff,
+    clearSession: clearSwitchLookups,
+    dispose: disposeSwitchLookups
+  } = createHostProviderSwitchHooks({
     ...input,
     startFlights,
     reconcileLeases,
+    wakeDelivery: (sessionId) => void loop.wake(sessionId),
     openConversation: (id) =>
       openStructuredAgentSessionConversation({ deps, sessions, adoptOpened }, id)
   })
@@ -151,15 +156,7 @@ export function createStructuredAgentSessionConversationDelivery(input: {
     retireOutgrownChild,
     childOnOtherAccount: (sessionId) =>
       structuredAgentSessionChildOnOtherAccount(deps, sessions, sessionId),
-    // A claimed pick still resolving its account parks delivery like a pending switch; it wakes it.
-    commitPendingProviderSwitch: async (sessionId) => {
-      const session = sessions.get(sessionId)
-      return (
-        (session !== undefined &&
-          (await pickStillResolving(session, () => void loop.wake(sessionId)))) ||
-        commitPendingProviderSwitch(sessionId, { reconcile: true })
-      )
-    },
+    switchForSubmission,
     clearProviderHandoff,
     immediatePermission: (sessionId) => {
       const record = deps.store.getRecord(sessionId)
@@ -247,10 +244,8 @@ export function createStructuredAgentSessionConversationDelivery(input: {
     input.clientDelivery.publishRestored(sessionId)
     keptOpens.adopted(sessionId, session)
     await settleInterruptedStructuredAgentSessionCommands(deps, sessionId, session)
-    const switched = await commitPendingProviderSwitch(sessionId, { reconcile: true })
     input.clientDelivery.publishRestored(sessionId)
     if (
-      !switched &&
       (await session.journal.reads.input({ kind: 'recoverable-submissions' })).submissions.some(
         isQueuedAgentJournalSubmission
       )
@@ -263,8 +258,6 @@ export function createStructuredAgentSessionConversationDelivery(input: {
     sessions,
     serialize: input.serialize,
     deliveryOrder,
-    commitPendingProviderSwitch: (sessionId) =>
-      commitPendingProviderSwitch(sessionId, { reconcile: true }),
     wakeLoop: (sessionId) => void loop.wake(sessionId)
   })
   // Queue death-proof revisions without awaiting: the writer may already hold session serialization.
@@ -289,7 +282,10 @@ export function createStructuredAgentSessionConversationDelivery(input: {
   })
   return {
     loop,
-    closed: (sessionId) => keptOpens.closed(sessionId),
+    closed: (sessionId) => {
+      keptOpens.closed(sessionId)
+      clearSwitchLookups(sessionId)
+    },
     afterCommit,
     afterSettleEdge: (sessionId, journal) => {
       input.clientDelivery.publishStatusAndSettlement(sessionId)
@@ -308,6 +304,7 @@ export function createStructuredAgentSessionConversationDelivery(input: {
       loop.dispose()
       stopResettling()
       keptOpens.dispose()
+      disposeSwitchLookups()
     },
     open: (sessionId, options) =>
       openStructuredAgentSessionConversation({ deps, sessions, adoptOpened }, sessionId, options)

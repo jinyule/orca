@@ -199,14 +199,12 @@ export class StructuredAgentSessionDeliveryLoop {
     if (failedStart) {
       return this.fail(sessionId, failedStart, oldest.clientMessageId)
     }
-    if (await this.deps.commitPendingProviderSwitch?.(sessionId)) {
+    const switchStep = await this.deps.switchForSubmission?.(sessionId, oldest)
+    if (switchStep === 'stop') {
       return this.stop(sessionId)
     }
-    if (
-      this.deps.record(sessionId)?.pendingProviderSwitch &&
-      this.deps.sessions.get(sessionId)?.child
-    ) {
-      return this.stop(sessionId)
+    if (switchStep === 'continue') {
+      return 'continue'
     }
     await this.deps.retireOutgrownChild(sessionId, undefined, oldest)
     const child = this.deps.sessions.get(sessionId)?.child

@@ -88,7 +88,6 @@ export async function admitStructuredAgentSessionSend(
   queueOnly = false
 ): Promise<TurnOutcome<AgentSessionSendResult> | null> {
   const record = context.deps.store.getRecord?.(ctx.sessionId)
-  const pendingSwitch = record?.pendingProviderSwitch
   let targetSelection = params.targetSelection
   if (
     targetSelection &&
@@ -101,18 +100,12 @@ export async function admitStructuredAgentSessionSend(
     })
     targetSelection = undefined
   }
-  // A steer belongs to the child already running this turn; retain the draft selection for the
-  // next normal send but never route the steer through a different agent.
-  if (
-    targetSelection &&
-    params.delivery !== 'queue-if-active' &&
-    (await ctx.currentWork?.())?.working() === true
-  ) {
-    targetSelection = undefined
-  }
+  const picksOtherAgent = Boolean(
+    targetSelection && record && targetSelection.agent !== record.provider
+  )
   // Refused now, with a reason the composer words, rather than as a card that can never send.
   const approvalRefusal =
-    targetSelection && record && targetSelection.agent !== record.provider
+    picksOtherAgent && targetSelection && record
       ? queuedPickApprovalRefusal(targetSelection.agent, record)
       : undefined
   if (approvalRefusal) {
@@ -128,12 +121,6 @@ export async function admitStructuredAgentSessionSend(
   const staleOptionsAgent = Boolean(
     params.optionsAgent && record && params.optionsAgent !== record.provider
   )
-  const staleSwitchFence = Boolean(
-    record?.providerSwitchedAtFence !== undefined &&
-    params.envelope.expectedRuntimeFence !== undefined &&
-    params.envelope.expectedRuntimeFence !== null &&
-    params.envelope.expectedRuntimeFence < record.providerSwitchedAtFence
-  )
   // The card keeps the options it was composed with, as before picks, so turning switching off
   // runs it unchanged. A pick carries its own, kept for its agent; empty means none of the outgoing.
   if (targetSelection && (targetSelection.options || targetSelection.agent !== record?.provider)) {
@@ -144,14 +131,14 @@ export async function admitStructuredAgentSessionSend(
         {}
     }
   }
-  // Never bake the outgoing harness's model/effort onto a send composed for a previous or pending harness.
-  const captured =
-    pendingSwitch || staleOptionsAgent || staleSwitchFence
-      ? { options: undefined }
-      : captureStructuredExecutionOptions(ctx, params.options, params.selection)
+  // Never bake the outgoing harness's model/effort onto a send composed for a different harness.
+  const captured = staleOptionsAgent
+    ? { options: undefined }
+    : captureStructuredExecutionOptions(ctx, params.options, params.selection)
   if ('refusal' in captured) {
     return { ok: false as const, refusal: captured.refusal }
   }
+  const queueIfOwed = Boolean(picksOtherAgent && record && context.deps.hasOpenDispatch?.(record))
   const fromPerson = params.userSend === true || params.personsMessage === true
   const source = fromPerson
     ? USER_MESSAGE_SOURCE
@@ -175,15 +162,14 @@ export async function admitStructuredAgentSessionSend(
             : {}),
           ...(source ? { source } : {}),
           options: captured.options,
+          ...(record ? { optionsAgent: record.provider } : {}),
           ...(targetSelection ? { targetSelection } : {})
         },
         fromPerson,
         fromAgent: !fromPerson && params.body.from !== undefined,
-        // Never steer a message meant for a newly selected harness into the old harness's running turn.
-        deliveryMode:
-          pendingSwitch || targetSelection || params.delivery === 'queue-if-active'
-            ? 'queue'
-            : 'steer',
+        // Never steer a message meant for another agent into the running turn.
+        deliveryMode: picksOtherAgent || params.delivery === 'queue-if-active' ? 'queue' : 'steer',
+        ...(queueIfOwed ? { queueIfOwed: true as const } : {}),
         ...(queueOnly ? { queueOnly: true } : {}),
         ...(params.usageLimitContinuationOfTurnItemId !== undefined
           ? { continuationOfTurnItemId: params.usageLimitContinuationOfTurnItemId }
