@@ -166,10 +166,13 @@ export async function admitStructuredAgentSessionSend(
       Boolean(record && context.deps.hasOpenDispatch?.(record))
     )
   }
-  // When waiting cards exist, try queue-only admission first (zero work/stopping/custody probes).
-  // If all waiting cards are paused/edit-held, it returns 'immediate' and falls back to the owed check.
+  // When an unpaused waiting card exists, try queue-only admission first (zero work/stopping/custody probes).
+  // Skip the fast path when Stop paused the queue so stopped queues never scan twice.
   const tryQueueBehindWaiting =
-    picksOtherAgent && !queueOnly && (ctx.journal.queuedMessages.waitingCount() ?? 0) > 0
+    picksOtherAgent &&
+    !queueOnly &&
+    !ctx.journal.queuedMessages.isStopped() &&
+    (ctx.journal.queuedMessages.waitingCount() ?? 0) > 0
   let queueIfOwed = false
   if (picksOtherAgent && !queueOnly && !tryQueueBehindWaiting) {
     queueIfOwed = await checkSwitchWorkOwed()
@@ -181,6 +184,7 @@ export async function admitStructuredAgentSessionSend(
       ? AGENT_MESSAGE_SOURCE
       : undefined
   let refused: { error: unknown } | undefined
+  let admittedNotified = false
   const writeAdmission = async (mode: { queueOnly: boolean; queueIfOwed: boolean }) => {
     const commit = await ctx.journal.write(
       {
@@ -221,7 +225,10 @@ export async function admitStructuredAgentSessionSend(
       },
       () => {
         try {
-          params.admitting?.()
+          if (!admittedNotified) {
+            admittedNotified = true
+            params.admitting?.()
+          }
         } catch (error) {
           refused = { error }
           throw error

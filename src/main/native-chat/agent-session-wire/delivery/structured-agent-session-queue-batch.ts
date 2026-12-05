@@ -48,32 +48,23 @@ export function sendAllQueuedStructuredAgentMessages(
       const picksApply =
         context.deps.isProviderSwitchReleased?.() ?? isAgentSessionProviderSwitchReleased()
       const record = context.deps.store.getRecord(ctx.sessionId)
+      const readableAgents =
+        picksApply && caller.readsAgent
+          ? context.deps.agents
+              .registrations()
+              .map((entry) => entry.definition.agent)
+              .filter((agent) => caller.readsAgent!(agent) !== false)
+          : undefined
       if (picksApply && batch.messageIds.length > 0) {
-        let firstSwitches = false
-        if (caller.readsAgent) {
-          // One list read instead of N serial point reads when verifying remote client capabilities.
-          const selected = new Set(batch.messageIds)
-          const firstId = batch.messageIds[0]
-          for (const row of await Promise.resolve(ctx.journal.queuedMessages.list())) {
-            if (!selected.has(row.messageId)) {
-              continue
-            }
-            const agent = row.targetSelection?.agent
-            if (agent && caller.readsAgent(agent) === false) {
-              return invalid(
-                `This device can't use ${agent}. Send this message from a device that can.`
-              )
-            }
-            if (row.messageId === firstId && agent && record && agent !== record.provider) {
-              firstSwitches = true
-            }
-          }
-        } else {
-          const first = await Promise.resolve(ctx.journal.queuedMessages.get(batch.messageIds[0]!))
-          const agent = first?.targetSelection?.agent
-          firstSwitches = Boolean(agent && record && agent !== record.provider)
-        }
-        if (firstSwitches && (await switchWorkOwed(context, ctx.sessionId, record))) {
+        // Inspect only the first selected card on the main thread; batch admission checks readableAgents on selected rows.
+        const first = await Promise.resolve(ctx.journal.queuedMessages.get(batch.messageIds[0]!))
+        const firstAgent = first?.targetSelection?.agent
+        if (
+          firstAgent &&
+          record &&
+          firstAgent !== record.provider &&
+          (await switchWorkOwed(context, ctx.sessionId, record))
+        ) {
           return invalid('Wait for the agent to finish before sending the queue.')
         }
       }
@@ -88,7 +79,8 @@ export function sendAllQueuedStructuredAgentMessages(
             ctx.journal
           ),
         ctx.operationReceipt,
-        picksApply
+        picksApply,
+        readableAgents
       )
       return { ok: true, value: { clientMessageId } }
     },

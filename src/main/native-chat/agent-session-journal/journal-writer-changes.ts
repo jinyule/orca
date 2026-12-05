@@ -44,6 +44,7 @@ export type JournalWriterCommit = {
   inputChanged: boolean
   queueRevision?: string
   queueWaitingCount?: number
+  queueStopped?: boolean
   keys: { collection: string; key: unknown; deleted: boolean }[]
   items: (
     | { itemId: string; deleted: true; revision: number }

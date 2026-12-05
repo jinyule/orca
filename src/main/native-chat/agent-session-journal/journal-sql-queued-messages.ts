@@ -80,16 +80,19 @@ export class SqlJournalQueuedMessages {
   readonly editLeases: SqlQueuedMessageEditLeases
   private revisionKey: string
   private waitingCardCount: number | undefined
+  private stopped = false
 
   constructor(
     private readonly port: JournalSqlQueuePort,
     private readonly reopenFloor: () => AgentJournalCursor | null,
     private readonly now: () => number,
     revision: string,
-    waitingCount?: number
+    waitingCount?: number,
+    stopped = false
   ) {
     this.revisionKey = revision
     this.waitingCardCount = waitingCount
+    this.stopped = stopped
     this.editLeases = new SqlQueuedMessageEditLeases(port.edit, now)
   }
 
@@ -144,6 +147,7 @@ export class SqlJournalQueuedMessages {
   }
 
   waitingCount = (): number | undefined => this.waitingCardCount
+  isStopped = (): boolean => this.stopped
   adoptWaitingCount = (count: number): void => {
     this.waitingCardCount = count
   }
@@ -155,6 +159,7 @@ export class SqlJournalQueuedMessages {
     commit: {
       queueRevision?: string
       queueWaitingCount?: number
+      queueStopped?: boolean
       publication?: { editDeadline?: number | null }
     },
     operationKind: string
@@ -164,6 +169,9 @@ export class SqlJournalQueuedMessages {
     }
     if (commit.queueWaitingCount !== undefined) {
       this.waitingCardCount = commit.queueWaitingCount
+    }
+    if (commit.queueStopped !== undefined) {
+      this.stopped = commit.queueStopped
     }
     if (commit.publication?.editDeadline !== undefined) {
       this.editLeases.adoptDeadline(commit.publication.editDeadline)

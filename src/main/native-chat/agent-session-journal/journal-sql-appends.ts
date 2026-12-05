@@ -192,11 +192,19 @@ export abstract class SqlJournalAppends {
     fence: number,
     capture: () => JournalCurrentWorkAuthority,
     receipt?: JournalOperationReceipt,
-    picksApply = false
+    picksApply = false,
+    readableAgents?: readonly string[]
   ): Promise<AgentJournalCursor> {
-    const operation = { kind: 'queue-batch' as const, batch, clientMessageId, fence }
+    const operation = {
+      kind: 'queue-batch' as const,
+      batch,
+      clientMessageId,
+      fence,
+      ...(picksApply ? { picksApply: true as const } : {}),
+      ...(readableAgents !== undefined ? { readableAgents } : {})
+    }
     return this.answerOf(
-      this.write(picksApply ? { ...operation, picksApply: true } : operation, () => ({
+      this.write(operation, () => ({
         facts: { send: capture() },
         receipt
       }))

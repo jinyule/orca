@@ -97,15 +97,14 @@ export class SqlAgentSessionJournal extends SqlJournalAppends {
       },
       this.reopenFloor,
       now,
-      opened.queueRevision ?? `${target.epoch}:0`,
-      opened.queueWaitingCount
+      opened.queueRevision ?? `${target.epoch}:0`
     )
     // The open operation returns its physical position before ordinary recovery.
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the open command returns the physical cursor captured before recovery.
     this.openedThrough = { ...(opened.value as AgentJournalCursor) }
     this.reopenMarks.adopt(opened.openRecovery?.reopenFloor ?? null)
     this.acknowledged = { ...opened.cursor }
-    this.queuedMessages.editLeases.adoptDeadline(opened.publication?.editDeadline ?? null)
+    this.queuedMessages.adoptCommit(opened, 'open')
   }
 
   static async open(

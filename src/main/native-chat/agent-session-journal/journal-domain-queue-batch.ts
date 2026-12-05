@@ -1,5 +1,9 @@
 import type Database from '../../sqlite/sync-database'
 import { isBotGroupMemberSession } from '../../../shared/bots/bot-group'
+import {
+  AgentSessionRefusalError,
+  refuseUnclassified
+} from '../../../shared/agent-session/failures/agent-session-wire-refusals'
 import { agentSessionSendBodyFingerprint } from '../../../shared/agent-session/requests/structured-agent-session-send-mutation'
 import { queueBatchCompatibility } from '../../../shared/agent-session/view/structured-agent-session-queue-batch'
 import { queuedMessageShowsAsCard } from '../../../shared/agent-session/view/structured-agent-session-queued-cards'
@@ -95,6 +99,20 @@ export function admitJournalQueueBatch(
     refuseJournalQueueBatch('editing')
   }
   const cards = rows.map(({ card }) => card)
+  if (operation.picksApply && operation.readableAgents !== undefined) {
+    const allowed = new Set(operation.readableAgents)
+    for (const card of cards) {
+      const agent = card.targetSelection?.agent
+      if (agent && !allowed.has(agent)) {
+        throw new AgentSessionRefusalError(
+          refuseUnclassified(
+            'agent_session_operation_invalid',
+            `This device can't use ${agent}. Send this message from a device that can.`
+          )
+        )
+      }
+    }
+  }
   const compatible = queueBatchCompatibility(
     cards,
     work.record.provider,

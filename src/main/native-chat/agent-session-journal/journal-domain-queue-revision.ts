@@ -14,7 +14,9 @@ export function invalidateJournalDomainQueue(
 
 export function readJournalDomainQueueRevision(db: Database.Database, sessionId: string) {
   const head = db
-    .prepare(`SELECT epoch,queue_revision
+    .prepare(`SELECT epoch,queue_revision,
+      COALESCE(json_extract(queue_latest_stop_json,'$.sequence'),0) AS stop_sequence,
+      queue_resumed_sequence,queue_reopened_sequence
     FROM journal_chat_state WHERE session_id=? AND epoch IS NOT NULL`)
     .get(sessionId)
   if (!head) {
@@ -22,7 +24,10 @@ export function readJournalDomainQueueRevision(db: Database.Database, sessionId:
   }
   return {
     epoch: String(head.epoch),
-    revision: Number(head.queue_revision)
+    revision: Number(head.queue_revision),
+    stopped:
+      Number(head.stop_sequence ?? 0) >
+      Math.max(Number(head.queue_resumed_sequence ?? 0), Number(head.queue_reopened_sequence ?? 0))
   }
 }
 

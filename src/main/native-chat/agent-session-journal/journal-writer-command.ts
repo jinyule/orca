@@ -96,8 +96,10 @@ export type JournalWriterInputOperation =
       batch: AgentSessionQueueBatch
       clientMessageId: string
       fence: number
-      /** Switching is released, so a card picked for another agent can't join the batch. */
+      /** Switching is released, so cards split into runs where the target agent changes. */
       picksApply?: true
+      /** When set (remote caller), every selected card's target agent must appear in this list. */
+      readableAgents?: readonly string[]
     }
   | { kind: 'edit-lease'; operation: JournalDomainEditLeaseOperation }
   | {
