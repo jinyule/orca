@@ -20,15 +20,9 @@ import {
   structuredAgentSessionHandoverOrigin
 } from '../operations/structured-agent-session-command-turn'
 import type { StoppedHistoryDelivery } from '../../../../shared/agent-session/lifecycle/stopping/agent-session-stopped-history'
-import {
-  isPromptCommand,
-  withStoppedHistory
-} from '../../../../shared/agent-session/lifecycle/stopping/agent-session-stopped-history'
-import {
-  buildStructuredAgentSessionProviderHandoffText,
-  hasProviderHandoffBeenConsumed,
-  withProviderHandoffContext
-} from '../operations/structured-agent-session-provider-handoff'
+import { withStoppedHistory } from '../../../../shared/agent-session/lifecycle/stopping/agent-session-stopped-history'
+import { withProviderHandoffContext } from '../operations/structured-agent-session-provider-handoff'
+import { loadProviderHandoffForTurn } from '../operations/structured-agent-session-provider-switch-commit'
 import { structuredAgentSessionRideAlong } from '../structured-agent-session-ride-along'
 import {
   markStructuredAgentSessionInputUnadmitted,
@@ -82,29 +76,9 @@ export async function beginSubmissionHandover(
       : withRide
   }
   const loadProviderHandoff = async (): Promise<void> => {
-    const rec = ctx.record?.()
-    let needsHandoff = rec?.providerHandoff?.contextRequired === true && !isPromptCommand(body)
-    if (
-      needsHandoff &&
-      rec?.providerHandoff?.switchedAtPosition &&
-      (await hasProviderHandoffBeenConsumed(
-        ctx.journal,
-        rec.providerHandoff.switchedAtPosition.sequence,
-        clientMessageId,
-        ctx.fence
-      ))
-    ) {
-      await ctx.clearProviderHandoff?.()
-      needsHandoff = false
-    }
-    providerHandoffPending = needsHandoff
-    providerHandoffText = needsHandoff
-      ? await buildStructuredAgentSessionProviderHandoffText(
-          ctx.journal,
-          clientMessageId,
-          ctx.fence
-        )
-      : null
+    const loaded = await loadProviderHandoffForTurn(ctx, body, clientMessageId)
+    providerHandoffPending = loaded.pending
+    providerHandoffText = loaded.text
   }
   let ownsChild = stillCurrent
   let closing: UnsentSendHold['cause'] | undefined
@@ -140,7 +114,7 @@ export async function beginSubmissionHandover(
   }
   let baselineCaptured = false
   const captureBaselineOnce = async (): Promise<void> => {
-    if (baselineCaptured || isSignalAborted(attempt?.signal) || !ownsChild()) {
+    if (baselineCaptured || attempt?.signal.aborted === true || !ownsChild()) {
       return
     }
     baselineCaptured = true
@@ -292,8 +266,4 @@ export async function beginSubmissionHandover(
       }
     }
   }
-}
-
-function isSignalAborted(signal: AbortSignal | undefined): boolean {
-  return signal?.aborted === true
 }

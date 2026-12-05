@@ -78,27 +78,46 @@ export function hasJournalConversationHistorySinceClear(
     .some((row) => row.message_role === 'assistant')
 }
 
-/** O(1) indexed check for whether an ordinary (non-command) submission was already accepted after `minSequence`. */
+/** O(1) indexed check for whether an ordinary (non-command) submission was already accepted after a switch. */
 export function hasAcceptedOrdinarySubmissionAfter(
   db: Database.Database,
   target: { sessionId: string; epoch: string },
   minSequence: number,
   beforeFence: number,
-  excludeItemId: string
+  excludeItemId: string,
+  minFence?: number
 ): boolean {
-  const rows = db
-    .prepare(`SELECT item_id, admission_body_json FROM journal_submission_attempts INDEXED BY journal_submission_acceptance
-      WHERE session_id=? AND epoch=? AND dispatch_state='accepted'
-        AND accepted_sequence IS NOT NULL AND accepted_sequence>? AND dispatch_fence<? AND item_id<>?
-      ORDER BY accepted_sequence DESC LIMIT ?`)
-    .all(
-      target.sessionId,
-      target.epoch,
-      minSequence,
-      beforeFence,
-      excludeItemId,
-      CONSUMED_CHECK_LIMIT
-    )
+  // Filter in SQL before reading admission_body_json so pre-switch prompts copy zero body bytes.
+  const rows =
+    minFence !== undefined
+      ? db
+          .prepare(`SELECT item_id, admission_body_json
+            FROM journal_submission_attempts INDEXED BY journal_submission_acceptance
+            WHERE session_id=? AND epoch=? AND dispatch_state='accepted'
+              AND accepted_sequence IS NOT NULL AND dispatch_fence>=? AND dispatch_fence<? AND item_id<>?
+            ORDER BY accepted_sequence DESC LIMIT ?`)
+          .all(
+            target.sessionId,
+            target.epoch,
+            minFence,
+            beforeFence,
+            excludeItemId,
+            CONSUMED_CHECK_LIMIT
+          )
+      : db
+          .prepare(`SELECT item_id, admission_body_json
+            FROM journal_submission_attempts INDEXED BY journal_submission_acceptance
+            WHERE session_id=? AND epoch=? AND dispatch_state='accepted'
+              AND accepted_sequence IS NOT NULL AND accepted_sequence>? AND dispatch_fence<? AND item_id<>?
+            ORDER BY accepted_sequence DESC LIMIT ?`)
+          .all(
+            target.sessionId,
+            target.epoch,
+            minSequence,
+            beforeFence,
+            excludeItemId,
+            CONSUMED_CHECK_LIMIT
+          )
   for (const row of rows) {
     const rawBody =
       typeof row.admission_body_json === 'string'

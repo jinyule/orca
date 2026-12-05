@@ -121,6 +121,15 @@ export async function admitStructuredAgentSessionSend(
   const staleOptionsAgent = Boolean(
     params.optionsAgent && record && params.optionsAgent !== record.provider
   )
+  const switchFence = record?.providerContextBoundary?.operationId?.startsWith('switch:')
+    ? record.providerContextBoundary.afterFence
+    : undefined
+  const staleSwitchFence = Boolean(
+    switchFence !== undefined &&
+    params.envelope.expectedRuntimeFence !== undefined &&
+    params.envelope.expectedRuntimeFence !== null &&
+    params.envelope.expectedRuntimeFence < switchFence
+  )
   // The card keeps the options it was composed with, as before picks, so turning switching off
   // runs it unchanged. A pick carries its own, kept for its agent; empty means none of the outgoing.
   if (targetSelection && (targetSelection.options || targetSelection.agent !== record?.provider)) {
@@ -132,13 +141,30 @@ export async function admitStructuredAgentSessionSend(
     }
   }
   // Never bake the outgoing harness's model/effort onto a send composed for a different harness.
-  const captured = staleOptionsAgent
-    ? { options: undefined }
-    : captureStructuredExecutionOptions(ctx, params.options, params.selection)
+  const captured =
+    staleOptionsAgent || staleSwitchFence
+      ? { options: undefined }
+      : captureStructuredExecutionOptions(ctx, params.options, params.selection)
   if ('refusal' in captured) {
     return { ok: false as const, refusal: captured.refusal }
   }
-  const queueIfOwed = Boolean(picksOtherAgent && record && context.deps.hasOpenDispatch?.(record))
+  const session = context.sessions.get(ctx.sessionId)
+  let queueIfOwed = false
+  if (picksOtherAgent && !queueOnly && (ctx.journal.queuedMessages.waitingCount() ?? 0) === 0) {
+    queueIfOwed = Boolean(
+      context.startFlights?.get(ctx.sessionId) ||
+      session?.child?.phase === 'starting' ||
+      session?.child?.close ||
+      context.childWorkOpen(ctx.sessionId) ||
+      context.deps.adapter.holdsDispatch?.(ctx.sessionId) === true ||
+      (session?.child?.heldSends?.()?.size ?? 0) > 0
+    )
+    if (!queueIfOwed && (await ctx.currentWork?.())?.working() !== true) {
+      queueIfOwed =
+        (await context.readStopping(ctx.sessionId)) ||
+        Boolean(record && context.deps.hasOpenDispatch?.(record))
+    }
+  }
   const fromPerson = params.userSend === true || params.personsMessage === true
   const source = fromPerson
     ? USER_MESSAGE_SOURCE

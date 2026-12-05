@@ -133,6 +133,64 @@ function batchCardOptions(
   )
 }
 
+function cardBatchBlock(card: QueueBatchRow): AgentSessionQueueBatchBlock | undefined {
+  if (card.holdReason !== null) {
+    return 'held'
+  }
+  const first = card.body.blocks.find((block) => block.type === 'text' && block.text.length > 0)
+  if (card.body.command || (first?.type === 'text' && first.text.startsWith('/'))) {
+    return 'command'
+  }
+  if (
+    card.unattended ||
+    card.recovers ||
+    Object.entries(card.body).some(
+      ([field, value]) => Boolean(value) && !Object.hasOwn(ordinaryBatchFields, field)
+    )
+  ) {
+    return 'separate'
+  }
+  return undefined
+}
+
+/** Allocation-free block check for queue publication (builds no run arrays). */
+export function queueBatchBlock(
+  cards: readonly QueueBatchRow[],
+  currentAgent: string | undefined,
+  picksApply = false
+): AgentSessionQueueBatchBlock | undefined {
+  let activeAgent = currentAgent
+  let hasRun = false
+  let runOptions: ReturnType<typeof readAgentSessionExecutionOptions> = null
+  let runPermissionMode: string | undefined
+  for (const card of cards) {
+    const blocked = cardBatchBlock(card)
+    if (blocked) {
+      return blocked
+    }
+    const target = picksApply ? card.targetSelection : undefined
+    const cardAgent = target?.agent ?? activeAgent
+    const cardOptions = batchCardOptions(card, picksApply, cardAgent)
+    const sameRunAgent = hasRun && (!picksApply || cardAgent === activeAgent)
+    if (!sameRunAgent) {
+      activeAgent = cardAgent
+      hasRun = true
+      runOptions = cardOptions
+      runPermissionMode = target?.permissionMode
+      continue
+    }
+    if (
+      !structuralValuesEqual(runOptions, cardOptions) ||
+      (picksApply &&
+        target?.permissionMode !== undefined &&
+        runPermissionMode !== target.permissionMode)
+    ) {
+      return 'settings'
+    }
+  }
+  return undefined
+}
+
 export function queueBatchCompatibility<TCard extends QueueBatchRow>(
   cards: readonly TCard[],
   currentAgent: string | undefined,
@@ -147,21 +205,9 @@ export function queueBatchCompatibility<TCard extends QueueBatchRow>(
   const runs: QueueBatchRun<TCard>[] = []
   let activeAgent = currentAgent
   for (const card of cards) {
-    if (card.holdReason !== null) {
-      return { block: 'held' }
-    }
-    const first = card.body.blocks.find((block) => block.type === 'text' && block.text.length > 0)
-    if (card.body.command || (first?.type === 'text' && first.text.startsWith('/'))) {
-      return { block: 'command' }
-    }
-    if (
-      card.unattended ||
-      card.recovers ||
-      Object.entries(card.body).some(
-        ([field, value]) => Boolean(value) && !Object.hasOwn(ordinaryBatchFields, field)
-      )
-    ) {
-      return { block: 'separate' }
+    const blocked = cardBatchBlock(card)
+    if (blocked) {
+      return { block: blocked }
     }
     const target = picksApply ? card.targetSelection : undefined
     const cardAgent = target?.agent ?? activeAgent

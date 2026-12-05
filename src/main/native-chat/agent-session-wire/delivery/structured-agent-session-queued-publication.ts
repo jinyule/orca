@@ -23,7 +23,7 @@ import { StructuredAgentSessionObservedWork } from '../observations/structured-a
 import { journalSubmissionIsPersonal } from '../../agent-session-journal/submissions/journal-submission-fold'
 import { readJournalSqlWorkAnswerOnce } from '../../agent-session-journal/journal-sql-work-answer'
 import { isAgentSessionProviderSwitchReleased } from '../../../../shared/agent-session/lifecycle/provider-switch/agent-session-provider-switch-release'
-import { queueBatchCompatibility } from '../../../../shared/agent-session/view/structured-agent-session-queue-batch'
+import { queueBatchBlock } from '../../../../shared/agent-session/view/structured-agent-session-queue-batch'
 import { queuedMessageShowsAsCard } from '../../../../shared/agent-session/view/structured-agent-session-queued-cards'
 import { queuedMessageIsWaitingAgentMail } from '../../../../shared/agent-session/view/structured-agent-session-waiting-agent-mail'
 import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
@@ -192,11 +192,11 @@ function publishBatchBlock(
         )
         .map((card) => card.messageId)
     )
-    compatibility = queueBatchCompatibility(
+    compatibility = queueBatchBlock(
       rows.filter((row) => shown.has(row.messageId)),
       currentAgent,
       picksApply
-    ).block
+    )
   }
   const block = currentBlock ?? compatibility
   if (same && prior.block === block) {

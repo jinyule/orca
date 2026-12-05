@@ -78,7 +78,7 @@ export const STRUCTURED_AGENT_SESSION_QUEUED_METHODS = [
     params: QueuedMessagesSendAllParams,
     handler: async (params, ctx) =>
       requireSessionHost(ctx, params.envelope.sessionId).queuedMessagesSendAll(
-        callerFor(ctx),
+        { ...callerFor(ctx), readsAgent: (agent) => clientReadsStructuredSessionAgent(ctx, agent) },
         params
       )
   }),

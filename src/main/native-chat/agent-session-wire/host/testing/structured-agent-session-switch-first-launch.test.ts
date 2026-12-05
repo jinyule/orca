@@ -104,7 +104,11 @@ it('never makes Stop wait on a pick resolving its account, and a late account st
   expect(await next.result).toMatchObject({ ok: true })
   await eventually(() => expect(current.dispatch.mock.calls).toHaveLength(before + 1))
   release(codexHome)
-  await Promise.resolve()
+  await eventually(() =>
+    expect(current.host.collaboratorsForTests().conversationDelivery.loop.isRunning(SESSION)).toBe(
+      false
+    )
+  )
   expect(current.store.getRecord(SESSION)?.provider).toBe('claude')
 })
 

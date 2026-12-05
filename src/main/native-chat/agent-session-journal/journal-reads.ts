@@ -90,6 +90,8 @@ export type JournalContinuationBoundary = {
   checkHistoryOnly?: true
   /** Return only `handoffAlreadyConsumed` via O(1) indexed check on accepted submissions after this sequence. */
   checkConsumedAfterSequence?: number
+  /** When set, an accepted submission at or after this post-switch fence also counts as consumed. */
+  checkConsumedAfterFence?: number
   /** Skip status and reasoning rows within a bounded recent scan so diagnostic tails cannot crowd out conversation history. */
   excludeStatus?: true
   /** Hard upper bound on rows scanned from `journal_items_visible_position` when filtering excluded rows. */

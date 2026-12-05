@@ -222,12 +222,14 @@ export async function hasProviderHandoffBeenConsumed(
   journal: Pick<AgentSessionJournal, 'reads'>,
   switchedAtSequence: number,
   currentClientMessageId: string,
-  currentFence: number
+  currentFence: number,
+  minFence?: number
 ): Promise<boolean> {
   const context = await journal.reads.continuationContext({
     beforeFence: currentFence + 1,
     excludeSubmission: currentClientMessageId,
-    checkConsumedAfterSequence: switchedAtSequence
+    checkConsumedAfterSequence: switchedAtSequence,
+    ...(minFence !== undefined ? { checkConsumedAfterFence: minFence } : {})
   })
   return context.handoffAlreadyConsumed === true
 }
@@ -254,9 +256,15 @@ export async function buildStructuredAgentSessionProviderHandoffText(
     const { index } = context.continued[partIndex]
     items[index] = withContinuedTranscriptHead(items[index], () => excerpt)
   }
+  const pendingItemIds = new Set(
+    context.submissions
+      .filter((submission) => submission.dispatchState === 'pending')
+      .map((submission) => agentJournalSubmissionKey(submission.clientMessageId))
+  )
   const priorItems = items.filter(
     (item) =>
       item.itemId !== currentItemId &&
+      !pendingItemIds.has(item.itemId) &&
       !(
         item.body.kind === 'status' &&
         item.body.presentation === AGENT_SESSION_HARNESS_SWITCHED_PRESENTATION
@@ -266,7 +274,9 @@ export async function buildStructuredAgentSessionProviderHandoffText(
     return null
   }
   const priorSubmissions = context.submissions.filter(
-    (submission) => submission.clientMessageId !== currentClientMessageId
+    (submission) =>
+      submission.clientMessageId !== currentClientMessageId &&
+      submission.dispatchState !== 'pending'
   )
   const messages = projectStructuredAgentSessionMessages(
     priorItems,

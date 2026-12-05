@@ -12,6 +12,7 @@ import { captureHostStructuredAgentSessionWork } from '../observations/structure
 import type { StructuredAgentSessionMutationContext } from '../operations/structured-agent-session-mutation-context'
 import { journalRowReceiptResult } from '../operations/structured-agent-session-mutation-plans'
 import { mutateQueued } from './structured-agent-session-queued-mutations'
+import { switchWorkOwed } from './structured-agent-session-queued-send-pick'
 import { isAgentSessionProviderSwitchReleased } from '../../../../shared/agent-session/lifecycle/provider-switch/agent-session-provider-switch-release'
 
 function invalid(message: string) {
@@ -44,6 +45,27 @@ export function sendAllQueuedStructuredAgentMessages(
       if (!context.sessions.get(ctx.sessionId)?.child && (await keptAgentPending(ctx.sessionId))) {
         return invalid('Wait for the agent to finish before sending the queue.')
       }
+      const picksApply =
+        context.deps.isProviderSwitchReleased?.() ?? isAgentSessionProviderSwitchReleased()
+      const record = context.deps.store.getRecord(ctx.sessionId)
+      let firstSwitches = false
+      if (picksApply) {
+        for (const [index, messageId] of batch.messageIds.entries()) {
+          const row = await Promise.resolve(ctx.journal.queuedMessages.get(messageId))
+          const agent = row?.targetSelection?.agent
+          if (agent && caller.readsAgent?.(agent) === false) {
+            return invalid(
+              `This device can't use ${agent}. Send this message from a device that can.`
+            )
+          }
+          if (index === 0 && agent && record && agent !== record.provider) {
+            firstSwitches = true
+          }
+        }
+        if (firstSwitches && (await switchWorkOwed(context, ctx.sessionId, record))) {
+          return invalid('Wait for the agent to finish before sending the queue.')
+        }
+      }
       await ctx.journal.appendQueueBatch(
         batch,
         clientMessageId,
@@ -55,7 +77,7 @@ export function sendAllQueuedStructuredAgentMessages(
             ctx.journal
           ),
         ctx.operationReceipt,
-        context.deps.isProviderSwitchReleased?.() ?? isAgentSessionProviderSwitchReleased()
+        picksApply
       )
       return { ok: true, value: { clientMessageId } }
     },

@@ -26,6 +26,7 @@ import {
 } from '../operations/structured-agent-session-mutation-plans'
 import type { CommandReceiptResult } from '../../agent-session-journal/writing/command-receipt-schema'
 import { structuredQueueHold } from './structured-agent-session-queued-gate'
+import { isAgentSessionProviderSwitchReleased } from '../../../../shared/agent-session/lifecycle/provider-switch/agent-session-provider-switch-release'
 import * as queuedPick from './structured-agent-session-queued-send-pick'
 import { refuse } from '../../../../shared/agent-session/failures/agent-session-wire-refusals'
 import { admitQueuedMessage } from './structured-agent-session-queued-mail'
@@ -141,15 +142,19 @@ export function sendQueuedStructuredAgentMessage(
         return invalid("A command can't be sent while the agent is working.")
       }
       const picksOtherAgent = queuedPick.queuedCardPicksOtherAgent(context, record, row)
-      const pickRefusal = picksOtherAgent
-        ? queuedPick.queuedSendPickRefusal(caller, record, row, work)
-        : null
-      if (pickRefusal) {
-        return invalid(pickRefusal)
+      const gate = await queuedPick.evaluateQueuedSendGate(
+        context,
+        caller,
+        ctx.sessionId,
+        record,
+        work,
+        row,
+        picksOtherAgent
+      )
+      if (gate.kind === 'refuse') {
+        return invalid(gate.reason)
       }
-      if (
-        await queuedPick.queuedSendWaits(context, ctx.sessionId, record, work, row, picksOtherAgent)
-      ) {
+      if (gate.kind === 'wait') {
         const card =
           (await ctx.journal.queuedMessages.steerWhenReady(messageId, picksOtherAgent)) ?? row
         return { ok: true, value: { clientMessageId: operationId, queued: queuedReceipt(card) } }
@@ -165,7 +170,8 @@ export function sendQueuedStructuredAgentMessage(
             payloadFingerprint: row.fingerprint,
             body: row.body,
             ...(effectiveOptions ? { options: effectiveOptions } : {}),
-            ...(picksOtherAgent && row.targetSelection
+            ...(row.targetSelection &&
+            (context.deps.isProviderSwitchReleased?.() ?? isAgentSessionProviderSwitchReleased())
               ? { targetSelection: row.targetSelection }
               : {}),
             fence: ctx.fence,

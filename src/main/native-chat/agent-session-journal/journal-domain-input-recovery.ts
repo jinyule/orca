@@ -6,6 +6,10 @@ import { agentSessionFailureFact } from '../../../shared/agent-session/failures/
 import { agentSessionFailureWords } from '../../../shared/agent-session/failures/agent-session-failure-words'
 import { isQueuedAgentJournalSubmission } from '../../../shared/agent-session/requests/agent-session-queued-submission'
 import { agentSessionSendBodyFingerprint } from '../../../shared/agent-session/requests/structured-agent-session-send-mutation'
+import {
+  publishedQueuedBodyBytes,
+  queuedMessagePublishedBytesRefusal
+} from './queued-messages/queued-message-published-bytes'
 import type { JournalWriterOperation } from './journal-writer-command'
 import type { ResolveDispatchInput } from './journal-store-contracts'
 import { journalSubmissionSelected } from './journal-submission-selector'
@@ -198,8 +202,10 @@ function holdUnsent(
       const rawBody =
         attempt.admission.body ??
         readJournalDomainSubmissionBody(db, target, submission.clientMessageId)
-      const body = returned
-        ? submission.queuedMessageId === undefined && rawBody?.kind === 'message'
+      let body = returned
+        ? submission.queuedMessageId === undefined &&
+          rawBody?.kind === 'message' &&
+          !rawBody.command
           ? rawBody
           : null
         : unsentSendKeptAsCard(
@@ -217,7 +223,22 @@ function holdUnsent(
           )
       const step = journalDomainInputCommit(result.cursor, undefined)
       const targetSelection = attempt.admission.targetSelection ?? submission.targetSelection
-      if (body && !journalDomainQueueRow(db, target, submission.clientMessageId)) {
+      const existingCard =
+        body !== null && journalDomainQueueRow(db, target, submission.clientMessageId)
+      if (body && returned && !existingCard) {
+        const queuedBytes = Number(
+          db
+            .prepare(`SELECT COALESCE(SUM(length(CAST(json_extract(payload_json,'$.body') AS BLOB))),0) AS bytes
+              FROM journal_queue_cards WHERE session_id=? AND epoch=? AND state IN ('waiting','returned')`)
+            .get(target.sessionId, target.epoch)!.bytes
+        )
+        if (
+          queuedMessagePublishedBytesRefusal(queuedBytes + publishedQueuedBodyBytes(body), true)
+        ) {
+          body = null
+        }
+      }
+      if (body && !existingCard) {
         const card = {
           messageId: submission.clientMessageId,
           body,
@@ -244,11 +265,7 @@ function holdUnsent(
           target,
           sequence,
           savedAt,
-          {
-            items: [],
-            submissions: [],
-            cards: [card.messageId]
-          },
+          { items: [], submissions: [], cards: [card.messageId] },
           { fence: operation.fence, observedAt: savedAt }
         )
         step.cursor = { epoch: target.epoch, sequence }

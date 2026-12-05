@@ -131,12 +131,7 @@ export function createStructuredAgentSessionConversationDelivery(input: {
     stopOutgrownAgent: (sessionId, onlyIf) =>
       input.stopAgent(sessionId, { cause: 'evict', resting: true, ...(onlyIf ? { onlyIf } : {}) })
   })
-  const {
-    switchForSubmission,
-    clearProviderHandoff,
-    clearSession: clearSwitchLookups,
-    dispose: disposeSwitchLookups
-  } = createHostProviderSwitchHooks({
+  const switchHooks = createHostProviderSwitchHooks({
     ...input,
     startFlights,
     reconcileLeases,
@@ -156,8 +151,8 @@ export function createStructuredAgentSessionConversationDelivery(input: {
     retireOutgrownChild,
     childOnOtherAccount: (sessionId) =>
       structuredAgentSessionChildOnOtherAccount(deps, sessions, sessionId),
-    switchForSubmission,
-    clearProviderHandoff,
+    switchForSubmission: switchHooks.switchForSubmission,
+    clearProviderHandoff: switchHooks.clearProviderHandoff,
     immediatePermission: (sessionId) => {
       const record = deps.store.getRecord(sessionId)
       return record ? structuredAgentSessionImmediatePermission(deps, record) : null
@@ -284,7 +279,7 @@ export function createStructuredAgentSessionConversationDelivery(input: {
     loop,
     closed: (sessionId) => {
       keptOpens.closed(sessionId)
-      clearSwitchLookups(sessionId)
+      switchHooks.clearSession(sessionId)
     },
     afterCommit,
     afterSettleEdge: (sessionId, journal) => {
@@ -304,7 +299,7 @@ export function createStructuredAgentSessionConversationDelivery(input: {
       loop.dispose()
       stopResettling()
       keptOpens.dispose()
-      disposeSwitchLookups()
+      switchHooks.dispose()
     },
     open: (sessionId, options) =>
       openStructuredAgentSessionConversation({ deps, sessions, adoptOpened }, sessionId, options)

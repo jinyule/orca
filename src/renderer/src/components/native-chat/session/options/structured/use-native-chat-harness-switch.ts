@@ -46,11 +46,9 @@ export function useNativeChatHarnessSwitch(args: {
   sessionId: string
   target: RuntimeClientTarget
   activeAgent: string
-  pendingSwitch?: AgentSessionPendingProviderSwitchSummary | null
   fence: number | null
   worktreeId?: string
   transportEnabled: boolean
-  onSwitched?: () => void
 }): NativeChatHarnessSwitchControl | null {
   const { sessionId, target, activeAgent, worktreeId, transportEnabled } = args
   // Pass requireCurrentContact=true so closed remote chats read existing host status with 0 probes.

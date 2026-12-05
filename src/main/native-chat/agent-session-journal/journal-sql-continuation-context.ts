@@ -154,7 +154,8 @@ function readJournalDomainContinuationContext(
         target,
         boundary.checkConsumedAfterSequence,
         boundary.beforeFence,
-        agentJournalSubmissionKey(boundary.excludeSubmission)
+        agentJournalSubmissionKey(boundary.excludeSubmission),
+        boundary.checkConsumedAfterFence
       )
     }
   }

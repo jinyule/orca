@@ -22,6 +22,24 @@ export function queuedCardPicksOtherAgent(
   )
 }
 
+export async function switchWorkOwed(
+  context: StructuredAgentSessionMutationContext,
+  sessionId: string,
+  record: AgentSessionRecord | null
+): Promise<boolean> {
+  const session = context.sessions.get(sessionId)
+  return Boolean(
+    context.startFlights?.get(sessionId) ||
+    session?.child?.phase === 'starting' ||
+    session?.child?.close ||
+    context.childWorkOpen(sessionId) ||
+    context.deps.adapter.holdsDispatch?.(sessionId) === true ||
+    (session?.child?.heldSends?.()?.size ?? 0) > 0 ||
+    (await context.readStopping(sessionId)) ||
+    (record !== null && context.deps.hasOpenDispatch?.(record) === true)
+  )
+}
+
 /** A manual Send that can't hand over now stays a card. Work that can't take input yet (starting,
  *  stopping, a different Codex choice) gets it as a steer; a card picked for another agent never
  *  steers, and switches once the turn ends. */
@@ -35,7 +53,7 @@ export async function queuedSendWaits(
 ): Promise<boolean> {
   const busy = work.activeTurnId() !== null || work.queueState().owedEnteredSubmissions.length > 0
   if (picksOtherAgent) {
-    return busy
+    return busy || (await switchWorkOwed(context, sessionId, record))
   }
   return (
     busy &&
@@ -52,22 +70,28 @@ export async function queuedSendWaits(
   )
 }
 
-/** Why a manual Send of a pick can't go: a caller that can't use the picked agent, or a returned
- *  card the queue won't pick up after the running turn. */
-export function queuedSendPickRefusal(
+/** Evaluates caller capability, waiting state, and returned-card busy refusal in one owed-work check. */
+export async function evaluateQueuedSendGate(
+  context: StructuredAgentSessionMutationContext,
   caller: Pick<StructuredAgentSessionCaller, 'readsAgent'>,
-  _record: AgentSessionRecord | null,
+  sessionId: string,
+  record: AgentSessionRecord | null,
+  work: Awaited<ReturnType<typeof contextStructuredAgentSessionCurrentWork>>,
   row: QueuedMessageRow,
-  work: Awaited<ReturnType<typeof contextStructuredAgentSessionCurrentWork>>
-): string | null {
-  const agent = row.targetSelection?.agent
+  picksOtherAgent: boolean
+): Promise<{ kind: 'send' } | { kind: 'wait' } | { kind: 'refuse'; reason: string }> {
+  const agent = picksOtherAgent ? row.targetSelection?.agent : undefined
   if (agent && caller.readsAgent?.(agent) === false) {
-    return `This device can't use ${agent}. Send this message from a device that can.`
+    return {
+      kind: 'refuse',
+      reason: `This device can't use ${agent}. Send this message from a device that can.`
+    }
   }
-  const busy = work.activeTurnId() !== null || work.queueState().owedEnteredSubmissions.length > 0
-  return row.state === 'returned' && busy
-    ? 'Send this message again once the current turn ends.'
-    : null
+  const waits = await queuedSendWaits(context, sessionId, record, work, row, picksOtherAgent)
+  if (picksOtherAgent && row.state === 'returned' && waits) {
+    return { kind: 'refuse', reason: 'Send this message again once the current turn ends.' }
+  }
+  return waits ? { kind: 'wait' } : { kind: 'send' }
 }
 
 /** A manual Send's options: a pick's own, filtered for its agent, when Send switches to it;

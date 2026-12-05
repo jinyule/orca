@@ -200,11 +200,8 @@ export class StructuredAgentSessionDeliveryLoop {
       return this.fail(sessionId, failedStart, oldest.clientMessageId)
     }
     const switchStep = await this.deps.switchForSubmission?.(sessionId, oldest)
-    if (switchStep === 'stop') {
-      return this.stop(sessionId)
-    }
-    if (switchStep === 'continue') {
-      return 'continue'
+    if (switchStep === 'stop' || switchStep === 'continue') {
+      return switchStep === 'stop' ? this.stop(sessionId) : 'continue'
     }
     await this.deps.retireOutgrownChild(sessionId, undefined, oldest)
     const child = this.deps.sessions.get(sessionId)?.child
@@ -271,6 +268,10 @@ export class StructuredAgentSessionDeliveryLoop {
     )
     if (!next) {
       return this.stop(sessionId)
+    }
+    if (next.clientMessageId !== clientMessageId) {
+      // A wait changed the selected send; re-run prepare so its switch step runs first.
+      return 'continue'
     }
     if (waited || (await this.deps.childOnOtherAccount?.(sessionId))) {
       // Verify awaited-child identity before rechecking launch permissions or account selection.

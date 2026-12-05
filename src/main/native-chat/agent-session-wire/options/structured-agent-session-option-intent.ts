@@ -69,6 +69,24 @@ export async function recordStructuredAgentSessionOptionIntent(
 ): Promise<TurnOutcome<AgentSessionOptionResult>> {
   const { sessionId, fence } = ctx
   const record = deps.store.getRecord(sessionId)
+  const switchFence = record?.providerContextBoundary?.operationId?.startsWith('switch:')
+    ? record.providerContextBoundary.afterFence
+    : undefined
+  if (
+    switchFence !== undefined &&
+    input.envelope?.expectedRuntimeFence !== undefined &&
+    input.envelope.expectedRuntimeFence !== null &&
+    input.envelope.expectedRuntimeFence < switchFence
+  ) {
+    return {
+      ok: false,
+      refusal: refuse(
+        'agent_session_checkpoint_stale',
+        { reason: 'fenceStale', currentFence: record!.lease.runtimeFence },
+        'The chat switched agents; pick an option for the current agent.'
+      )
+    }
+  }
   if (!record || !acceptsOptionPick(deps.agents, record.provider, input.key, input.value)) {
     return {
       ok: false,

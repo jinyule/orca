@@ -1,6 +1,11 @@
 // Commit an in-chat harness switch at delivery handover once the outgoing harness owes no work.
 
-import type { AgentJournalSubmission } from '../../../../shared/agent-session/journal/agent-session-journal-types'
+import type {
+  AgentJournalMessageItem,
+  AgentJournalSubmission
+} from '../../../../shared/agent-session/journal/agent-session-journal-types'
+import { agentJournalSubmissionKey } from '../../../../shared/agent-session/journal/agent-session-journal-item-key'
+import { isPromptCommand } from '../../../../shared/agent-session/lifecycle/stopping/agent-session-stopped-history'
 import {
   agentSessionFailureFact,
   providerDiagnostic
@@ -15,6 +20,7 @@ import {
 } from '../../agent-session-journal/journal-sql-failure'
 import { attachParamsForRecord } from '../host/structured-agent-session-conversation-open'
 import type {
+  AgentSessionHandoverContext,
   StructuredAgentSessionHostDeps,
   StructuredAgentSessionHostSession
 } from '../host/structured-agent-session-host-types'
@@ -26,7 +32,9 @@ import * as switchRecord from '../../../runtime/agent-session/records/agent-sess
 import {
   appendHarnessSwitchDivider,
   buildProviderSwitchHandoff,
-  hasConversationHistorySinceClear
+  buildStructuredAgentSessionProviderHandoffText,
+  hasConversationHistorySinceClear,
+  hasProviderHandoffBeenConsumed
 } from './structured-agent-session-provider-handoff'
 
 export type ProviderSwitchHostContext = Pick<
@@ -142,6 +150,16 @@ export async function commitProviderSwitchOnRecord(
           now
         })
       : undefined
+  let publishedJournal = false
+  // Tombstone before restoring the record so a crash after restore never leaves a stale divider
+  // (a crash before restore recreates it via loadProviderHandoffForTurn on the next turn).
+  if (restorePrevious && hadDividerId) {
+    await session.journal.appendTombstone(
+      { provider: 'orca', clientMessageId: hadDividerId },
+      { fence: record.lease.runtimeFence }
+    )
+    publishedJournal = true
+  }
   const updated = await context.deps.store.updateRecord(sessionId, {
     kind: 'commit-provider-switch',
     commit: {
@@ -161,7 +179,6 @@ export async function commitProviderSwitchOnRecord(
       expectedRuntimeFence: updated.lease.runtimeFence
     })
   }
-  let publishedJournal = false
   if (hasHistory && !restorePrevious && dividerItemId) {
     await appendHarnessSwitchDivider(session.journal, {
       dividerItemId,
@@ -170,12 +187,6 @@ export async function commitProviderSwitchOnRecord(
       toModel: target.options?.model,
       fence: updated.lease.runtimeFence
     })
-    publishedJournal = true
-  } else if (restorePrevious && hadDividerId) {
-    await session.journal.appendTombstone(
-      { provider: 'orca', clientMessageId: hadDividerId },
-      { fence: updated.lease.runtimeFence }
-    )
     publishedJournal = true
   }
   if (publishedJournal) {
@@ -221,5 +232,55 @@ export async function failSwitchSubmission(
   const result = commit.value as JournalWriterSettled<number | null>
   if ('failure' in result) {
     throw restoreJournalSqlFailure(result.failure)
+  }
+}
+
+export async function loadProviderHandoffForTurn(
+  ctx: Pick<AgentSessionHandoverContext, 'journal' | 'record' | 'clearProviderHandoff' | 'fence'>,
+  body: AgentJournalMessageItem,
+  clientMessageId: string
+): Promise<{ pending: boolean; text: string | null }> {
+  const rec = ctx.record?.()
+  const handoff = rec?.providerHandoff
+  if (!rec || handoff?.contextRequired !== true || isPromptCommand(body)) {
+    return { pending: false, text: null }
+  }
+  const boundary = rec.providerContextBoundary
+  const switchFence =
+    boundary && boundary.operationId === handoff.switchBoundaryOperationId
+      ? boundary.afterFence
+      : undefined
+  if (
+    handoff.switchedAtPosition &&
+    (await hasProviderHandoffBeenConsumed(
+      ctx.journal,
+      handoff.switchedAtPosition.sequence,
+      clientMessageId,
+      ctx.fence,
+      switchFence
+    ))
+  ) {
+    await ctx.clearProviderHandoff?.()
+    return { pending: false, text: null }
+  }
+  if (
+    handoff.dividerItemId &&
+    !(await ctx.journal.reads.itemBody(agentJournalSubmissionKey(handoff.dividerItemId)))
+  ) {
+    await appendHarnessSwitchDivider(ctx.journal, {
+      dividerItemId: handoff.dividerItemId,
+      fromProvider: handoff.fromProvider,
+      toProvider: rec.provider,
+      toModel: rec.options?.model,
+      fence: ctx.fence
+    })
+  }
+  return {
+    pending: true,
+    text: await buildStructuredAgentSessionProviderHandoffText(
+      ctx.journal,
+      clientMessageId,
+      ctx.fence
+    )
   }
 }

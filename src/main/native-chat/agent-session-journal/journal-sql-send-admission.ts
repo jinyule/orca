@@ -4,8 +4,7 @@ import { refuse } from '../../../shared/agent-session/failures/agent-session-wir
 import { journalDomainInputEligibility } from './journal-domain-input-eligibility'
 import { JournalSqlScope } from './journal-sql-scope'
 import { journalDomainSubmission } from './journal-domain-status-inputs'
-import { journalDomainLinkedInputs } from './journal-domain-input-populations'
-import { journalDomainQueueRow } from './journal-domain-queue-rows'
+import { replayJournalSqlSendAdmission } from './journal-sql-send-replay'
 import { nextJournalDomainQueueCard } from './journal-domain-submission-consume'
 import {
   readJournalDomainQueuePauseContext,
@@ -64,48 +63,9 @@ export function applyJournalSqlSendAdmission(
     )
   const { input } = operation
   const id = input.clientMessageId
-  const draft = journalDomainQueueRow(db, scope, id)?.card
-  const consumed =
-    draft?.state === 'dispatched' && draft.consumedAs !== null
-      ? journalDomainSubmission(scope, draft.consumedAs)
-      : undefined
-  let handoff
-  if (!draft) {
-    for (const send of journalDomainLinkedInputs(scope, id)) {
-      if (
-        send.queuedMessageId === id &&
-        (send.submittedSequence ?? 0) >= (handoff?.submittedSequence ?? 0)
-      ) {
-        handoff = send
-      }
-    }
-  }
-  if (draft || handoff) {
-    return empty({
-      kind: 'admitted',
-      value:
-        consumed || (!draft && handoff?.dispatchState !== 'rejected')
-          ? { clientMessageId: id, submission: { ...(consumed ?? handoff!) } }
-          : {
-              clientMessageId: id,
-              queued: draft
-                ? { messageId: id, position: draft.position, state: draft.state }
-                : { messageId: id, position: 0, state: 'withdrawn' }
-            }
-    })
-  }
-  const existing = journalDomainSubmission(scope, id)
-  if (existing) {
-    return existing.payloadFingerprint !== input.payloadFingerprint
-      ? empty({
-          kind: 'refused',
-          refusal: refuse(
-            'agent_session_operation_invalid',
-            { reason: 'messageIdReused' },
-            `Message id ${id} was already used for another send.`
-          )
-        })
-      : empty({ kind: 'admitted', value: { clientMessageId: id, submission: existing } })
+  const replayed = replayJournalSqlSendAdmission(db, scope, id, input.payloadFingerprint)
+  if (replayed) {
+    return empty(replayed)
   }
   if (
     operation.expectedEpoch !== undefined &&
@@ -286,11 +246,21 @@ export function applyJournalSqlSendAdmission(
         ? input.targetSelection.options
         : undefined
       : input.options
+  // Keep optionsAgent aligned with directOptions so recovery with switching off never leaks target options.
+  const directOptionsAgent =
+    input.targetSelection?.options !== undefined ? input.targetSelection.agent : input.optionsAgent
   const result = applyJournalDomainSubmission(
     db,
     stateDirectory,
     target,
-    { kind: 'submission', input: { ...input, options: directOptions } },
+    {
+      kind: 'submission',
+      input: {
+        ...input,
+        options: directOptions,
+        ...(directOptionsAgent ? { optionsAgent: directOptionsAgent } : {})
+      }
+    },
     facts,
     savedAt
   )

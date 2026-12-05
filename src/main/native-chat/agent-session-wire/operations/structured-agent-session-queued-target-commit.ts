@@ -4,6 +4,7 @@ import { agentJournalSubmissionKey } from '../../../../shared/agent-session/jour
 import type { AgentSessionAccountHome } from '../../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
 import type { StructuredAgentId } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
 import type { StructuredAgentSessionTargetSelection } from '../../../../shared/agent-session/requests/structured-agent-session-send-mutation'
+import type { StructuredAgentSessionHostSession } from '../host/structured-agent-session-host-types'
 import { resettleOpenStructuredAgentSessionConversation } from '../host/structured-agent-session-conversation-open'
 import {
   commitProviderSwitchOnRecord,
@@ -46,14 +47,17 @@ export async function resolveQueuedStructuredAgentSessionTarget(
   }
 }
 
+type SwitchAccountLookupBase = {
+  flightKey: string
+  clientMessageId: string
+  targetAgent: StructuredAgentId
+  session: StructuredAgentSessionHostSession
+}
+
 type SwitchAccountLookup =
-  | { state: 'pending'; targetAgent: StructuredAgentId }
-  | {
-      state: 'resolved'
-      targetAgent: StructuredAgentId
-      accountHome: AgentSessionAccountHome | null
-    }
-  | { state: 'failed'; targetAgent: StructuredAgentId; reason: string }
+  | (SwitchAccountLookupBase & { state: 'pending' })
+  | (SwitchAccountLookupBase & { state: 'resolved'; accountHome: AgentSessionAccountHome | null })
+  | (SwitchAccountLookupBase & { state: 'failed'; reason: string })
 
 export function createHostProviderSwitchHooks(
   input: Pick<
@@ -71,8 +75,22 @@ export function createHostProviderSwitchHooks(
     }
   }
 ) {
-  const lookups = new Map<string, Map<string, SwitchAccountLookup>>()
+  // At most one active lookup per open session, coalesced over one singleflight promise per key.
+  const lookups = new Map<string, SwitchAccountLookup>()
+  const inFlight = new Map<string, Promise<void>>()
   let disposed = false
+  const wakeIfCurrent = (sessionId: string, session: StructuredAgentSessionHostSession): void => {
+    if (disposed || input.sessions.get(sessionId) !== session) {
+      return
+    }
+    void input
+      .serialize(sessionId, async () => {
+        if (!disposed && input.sessions.get(sessionId) === session) {
+          input.wakeDelivery(sessionId)
+        }
+      })
+      .catch(() => {})
+  }
   const getContext = (): ProviderSwitchHostContext => ({
     deps: input.deps,
     sessions: input.sessions,
@@ -88,20 +106,6 @@ export function createHostProviderSwitchHooks(
     ...(input.reconcileLeases ? { reconcileLeases: input.reconcileLeases } : {}),
     now: () => input.deps.now?.() ?? Date.now()
   })
-  const pruneOtherSettled = (sessionId: string, keepId: string): void => {
-    const map = lookups.get(sessionId)
-    if (!map) {
-      return
-    }
-    for (const [id, entry] of map) {
-      if (id !== keepId && entry.state !== 'pending') {
-        map.delete(id)
-      }
-    }
-    if (map.size === 0) {
-      lookups.delete(sessionId)
-    }
-  }
   return {
     switchForSubmission: async (
       sessionId: string,
@@ -131,65 +135,81 @@ export function createHostProviderSwitchHooks(
       if (await sessionOwesWorkForProviderSwitch(ctx, sessionId, session)) {
         return 'stop'
       }
-      pruneOtherSettled(sessionId, submission.clientMessageId)
       const refusal =
         queuedPickApprovalRefusal(target.agent, record) ??
         (!hostSupportsTargetAgent(ctx.deps, record, target.agent)
           ? `Could not resolve ${target.agent} for this queued message.`
           : undefined)
       if (refusal) {
-        lookups.get(sessionId)?.delete(submission.clientMessageId)
+        if (lookups.get(sessionId)?.clientMessageId === submission.clientMessageId) {
+          lookups.delete(sessionId)
+        }
         await failSwitchSubmission(session, record.lease.runtimeFence, submission, refusal)
         return 'continue'
       }
-      let sessionLookups = lookups.get(sessionId)
-      const existing = sessionLookups?.get(submission.clientMessageId)
-      if (existing?.state === 'pending') {
-        return 'stop'
-      }
-      if (!existing || existing.targetAgent !== target.agent) {
-        if (!sessionLookups) {
-          sessionLookups = new Map()
-          lookups.set(sessionId, sessionLookups)
-        }
-        const activeLookups = sessionLookups
-        activeLookups.set(submission.clientMessageId, {
+      const permissionKey =
+        queuedPickPermissionMode(target.agent, target.permissionMode, record.permissionMode) ?? ''
+      const flightKey = `${sessionId}:${target.agent}:${permissionKey}`
+      const existing = lookups.get(sessionId)
+      if (
+        !existing ||
+        existing.session !== session ||
+        existing.clientMessageId !== submission.clientMessageId ||
+        existing.flightKey !== flightKey
+      ) {
+        lookups.set(sessionId, {
           state: 'pending',
-          targetAgent: target.agent
+          flightKey,
+          clientMessageId: submission.clientMessageId,
+          targetAgent: target.agent,
+          session
         })
-        // Resolve the target account off the chat's lane; settling wakes delivery once.
-        void resolveQueuedStructuredAgentSessionTarget(ctx, sessionId, target)
-          .then(
-            (accountHome) => {
-              if (activeLookups.get(submission.clientMessageId)?.state === 'pending') {
-                activeLookups.set(submission.clientMessageId, {
-                  state: 'resolved',
-                  targetAgent: target.agent,
-                  accountHome
-                })
+        if (!inFlight.has(flightKey)) {
+          // Singleflight per (session, agent, permission): superseding sends share one off-lane lookup.
+          const flight = resolveQueuedStructuredAgentSessionTarget(ctx, sessionId, target)
+            .then(
+              (accountHome) => {
+                const current = lookups.get(sessionId)
+                if (current?.state === 'pending' && current.flightKey === flightKey) {
+                  lookups.set(sessionId, {
+                    state: 'resolved',
+                    flightKey,
+                    clientMessageId: current.clientMessageId,
+                    targetAgent: current.targetAgent,
+                    session: current.session,
+                    accountHome
+                  })
+                  wakeIfCurrent(sessionId, current.session)
+                }
+              },
+              (error: unknown) => {
+                const current = lookups.get(sessionId)
+                if (current?.state === 'pending' && current.flightKey === flightKey) {
+                  lookups.set(sessionId, {
+                    state: 'failed',
+                    flightKey,
+                    clientMessageId: current.clientMessageId,
+                    targetAgent: current.targetAgent,
+                    session: current.session,
+                    reason: error instanceof Error ? error.message : String(error)
+                  })
+                  wakeIfCurrent(sessionId, current.session)
+                }
               }
-            },
-            (error: unknown) => {
-              if (activeLookups.get(submission.clientMessageId)?.state === 'pending') {
-                activeLookups.set(submission.clientMessageId, {
-                  state: 'failed',
-                  targetAgent: target.agent,
-                  reason: error instanceof Error ? error.message : String(error)
-                })
+            )
+            .finally(() => {
+              if (inFlight.get(flightKey) === flight) {
+                inFlight.delete(flightKey)
               }
-            }
-          )
-          .finally(() => {
-            if (!disposed && input.sessions.has(sessionId)) {
-              input.wakeDelivery(sessionId)
-            }
-          })
+            })
+          inFlight.set(flightKey, flight)
+        }
         return 'stop'
       }
-      sessionLookups?.delete(submission.clientMessageId)
-      if (sessionLookups?.size === 0) {
-        lookups.delete(sessionId)
+      if (existing.state === 'pending') {
+        return 'stop'
       }
+      lookups.delete(sessionId)
       if (existing.state === 'failed') {
         await failSwitchSubmission(session, record.lease.runtimeFence, submission, existing.reason)
         return 'continue'
@@ -273,6 +293,7 @@ export function createHostProviderSwitchHooks(
     dispose: (): void => {
       disposed = true
       lookups.clear()
+      inFlight.clear()
     }
   }
 }
