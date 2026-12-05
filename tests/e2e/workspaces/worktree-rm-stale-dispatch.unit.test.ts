@@ -10,6 +10,14 @@ import { RuntimeClientError } from '../../../src/cli/runtime/connection/types'
 import { removeTree } from '../../../src/shared/file-write/windows-transient-lock-removal'
 import { hostWorktreeTarget } from '../../../src/shared/worktree/host-qualified-identity'
 import { composeWorktreeId } from '../../../src/shared/worktree/id'
+import { UNSTOPPED_PTY_REMOVAL_PREFIX } from '../../../src/shared/worktree/removal/removal'
+import { worktreeWorkspaceKey } from '../../../src/shared/workspace/identity/workspace-scope'
+import { deleteLostContact } from '../../../src/main/runtime/workspaces/lifecycle/workspace-lifecycle-commands'
+import {
+  LiveChildWorkerRemovalRefusalError,
+  refuseRemovalWithLiveChildWorkers
+} from '../../../src/main/runtime/workspaces/removal/live-child-worker-refusal'
+import { readActiveWorkerWorktreeUseRows } from '../../../src/main/runtime/orchestration/db/worker-dispatch/worker-created-worktrees'
 import {
   closeTestStores,
   createStore,
@@ -234,6 +242,125 @@ it('refuses removing a parent even with --force while a child runs a live worker
     const output = JSON.parse(String(log.mock.calls.at(-1)?.[0]))
     expect(output.result.removed).toBe(true)
     expect(existsSync(parent.path)).toBe(false)
+  } finally {
+    db.close()
+  }
+})
+
+it('fences live child PTYs by execution host, checks workspace-lineage fallbacks, and classifies refusals definitely', async () => {
+  const { repoPath, store, db, runtime, client, addWorktree } = await setupRepoFixture()
+  try {
+    const parent = addWorktree('parent')
+    const child = addWorktree('child')
+    linkChildWorktree(
+      store,
+      { id: parent.id, instanceId: 'parent' },
+      { id: child.id, instanceId: 'child' }
+    )
+
+    // An SSH twin PTY with the same worktreeId must not block removing the local parent.
+    runtime.registerPty('pty-ssh-twin', child.id, 'ssh-box')
+    const sshHandle = (await runtime.listTerminals(`id:${child.id}`, 10)).terminals.find(
+      (terminal) => terminal.handle
+    )?.handle
+    expect(sshHandle).toEqual(expect.any(String))
+    db.db
+      .prepare(
+        `INSERT INTO worker_dispatches (dispatch_id, state, worktree_id, agent_terminal_handle)
+         VALUES ('ssh-twin-worker', 'ready', ?, ?)`
+      )
+      .run(child.id, sshHandle ?? '')
+
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    await dispatch(['worktree', 'rm'], {
+      client,
+      cwd: repoPath,
+      flags: new Map<string, string | boolean>([
+        ['worktree', `id:${parent.id}`],
+        ['force', false]
+      ]),
+      json: true
+    })
+    expect(JSON.parse(String(log.mock.calls.at(-1)?.[0])).result.removed).toBe(true)
+
+    // Workspace-lineage-only child (no worktreeLineage row) still blocks removal while live.
+    const fallbackParent = addWorktree('fallback-parent')
+    const fallbackChild = addWorktree('fallback-child')
+    store.setWorkspaceLineage({
+      childWorkspaceKey: worktreeWorkspaceKey(fallbackChild.id),
+      childInstanceId: 'fallback-child',
+      parentWorkspaceKey: worktreeWorkspaceKey(fallbackParent.id),
+      parentInstanceId: null,
+      origin: 'orchestration',
+      capture: { source: 'orchestration-context', confidence: 'explicit' },
+      createdAt: 1
+    })
+    runtime.registerPty('pty-fallback-child', fallbackChild.id)
+    const fallbackHandle = (await runtime.listTerminals(`id:${fallbackChild.id}`, 10)).terminals[0]
+      ?.handle
+    expect(fallbackHandle).toEqual(expect.any(String))
+    db.db
+      .prepare(
+        `INSERT INTO worker_dispatches (dispatch_id, state, worktree_id, agent_terminal_handle)
+         VALUES ('fallback-worker', 'ready', ?, ?)`
+      )
+      .run(fallbackChild.id, fallbackHandle ?? '')
+    await expect(
+      refuseRemovalWithLiveChildWorkers(runtime, store, {
+        kind: 'worktree',
+        selector: `id:${fallbackParent.id}`,
+        hostId: 'local'
+      })
+    ).rejects.toBeInstanceOf(LiveChildWorkerRemovalRefusalError)
+
+    // Equivalent Windows path casing resolves canonical metadata so stale parent instances are ignored.
+    const winParentId = 'repo::C:/Parent'
+    const winChildId = 'repo::C:/Child'
+    store.setWorktreeMeta(hostWorktreeTarget({ id: winParentId, hostId: 'local' }), {
+      instanceId: 'new-parent'
+    })
+    store.setWorktreeMeta(hostWorktreeTarget({ id: winChildId, hostId: 'local' }), {
+      instanceId: 'win-child'
+    })
+    linkChildWorktree(
+      store,
+      { id: winParentId, instanceId: 'old-parent' },
+      { id: winChildId, instanceId: 'win-child' }
+    )
+    runtime.registerPty('pty-win-child', winChildId)
+    const winHandle = (await runtime.listTerminals(`id:${winChildId}`, 10)).terminals[0]?.handle
+    expect(winHandle).toEqual(expect.any(String))
+    db.db
+      .prepare(
+        `INSERT INTO worker_dispatches (dispatch_id, state, worktree_id, agent_terminal_handle)
+         VALUES ('win-worker', 'ready', ?, ?)`
+      )
+      .run(winChildId, winHandle ?? '')
+    await expect(
+      refuseRemovalWithLiveChildWorkers(runtime, store, {
+        kind: 'worktree',
+        selector: 'id:repo::c:/parent',
+        hostId: 'local'
+      })
+    ).resolves.toBeUndefined()
+
+    // Settled rows with large effects payloads are filtered out in SQL before crossing the worker boundary.
+    db.db
+      .prepare(
+        `INSERT INTO worker_dispatches (dispatch_id, state, worktree_id, agent_terminal_handle, effects)
+         VALUES ('settled-worker', 'succeeded', ?, 'term_settled', ?)`
+      )
+      .run('repo::C:/SettledOnly', 'x'.repeat(2048))
+    expect(readActiveWorkerWorktreeUseRows(db, ['repo::C:/SettledOnly'])).toEqual([])
+
+    // User-chosen labels quoting a PTY-stop marker never look like lost contact.
+    expect(
+      deleteLostContact(
+        new LiveChildWorkerRemovalRefusalError(
+          `Cannot remove ${UNSTOPPED_PTY_REMOVAL_PREFIX} x: a worker is still running`
+        )
+      )
+    ).toBe(false)
   } finally {
     db.close()
   }

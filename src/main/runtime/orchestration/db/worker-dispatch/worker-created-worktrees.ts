@@ -15,12 +15,19 @@ export type WorkerCreatedWorktree = {
   released: boolean
 }
 
-export type WorkerWorktreeUseRow = {
+type WorkerWorktreeUseRow = {
   dispatch_id: string
   worktree_id: string
   state: WorkerDispatchState
   effects: string
   terminal_handle: string | null
+}
+
+export type ActiveWorkerWorktreeUseRow = {
+  dispatch_id: string
+  worktree_id: string
+  state: WorkerDispatchState
+  terminal_handle: string
 }
 
 type WorkerTerminalRow = {
@@ -86,7 +93,45 @@ export function listWorkerCreatedWorktrees(
   return created
 }
 
-export function readWorkerWorktreeUseRows(
+const SETTLED_STATE_PLACEHOLDERS = WORKER_SETTLED_STATES.map(() => '?').join(', ')
+
+/** Unsettled dispatches that hold a terminal handle for these workspaces; skips settled history and effects. */
+export function readActiveWorkerWorktreeUseRows(
+  db: OrchestrationDbConnection,
+  scopedWorktreeIds: readonly string[]
+): ActiveWorkerWorktreeUseRow[] {
+  const uniqueIds = [...new Set(scopedWorktreeIds)]
+  if (uniqueIds.length === 0) {
+    return []
+  }
+  const worktreeJson = JSON.stringify(uniqueIds)
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the query selects exactly these columns.
+  return db.db
+    .prepare(
+      `SELECT w.dispatch_id, w.state, w.agent_terminal_handle AS terminal_handle,
+              (${WORKER_DISPATCH_WORKTREE_EXPR}) AS worktree_id
+         FROM json_each(?) AS target
+         CROSS JOIN worker_dispatches AS w
+           ON (${WORKER_DISPATCH_WORKTREE_EXPR}) = target.value
+        WHERE w.agent_terminal_handle IS NOT NULL
+          AND w.state NOT IN (${SETTLED_STATE_PLACEHOLDERS})
+       UNION ALL
+       SELECT r.dispatch_id, r.state, r.terminal_handle, r.worktree_id
+         FROM json_each(?) AS target
+         CROSS JOIN remote_dispatch_attachments AS r
+           ON r.worktree_id = target.value
+        WHERE r.terminal_handle IS NOT NULL
+          AND r.state NOT IN (${SETTLED_STATE_PLACEHOLDERS})`
+    )
+    .all(
+      worktreeJson,
+      ...WORKER_SETTLED_STATES,
+      worktreeJson,
+      ...WORKER_SETTLED_STATES
+    ) as ActiveWorkerWorktreeUseRow[]
+}
+
+function readWorkerWorktreeUseRows(
   db: OrchestrationDbConnection,
   scopedWorktreeIds: readonly string[] | null
 ): WorkerWorktreeUseRow[] {

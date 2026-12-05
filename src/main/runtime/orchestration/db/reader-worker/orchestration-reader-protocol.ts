@@ -6,8 +6,8 @@ import type {
   WorkerTerminalListRow
 } from '../worker-terminal/worker-terminal-list-page-read'
 import type {
-  WorkerCreatedWorktree,
-  WorkerWorktreeUseRow
+  ActiveWorkerWorktreeUseRow,
+  WorkerCreatedWorktree
 } from '../worker-dispatch/worker-created-worktrees'
 import type { BotOrchestrationRawRows } from '../../../../workspaces/cleanup/workspace-cleanup-bot-orchestration-queries'
 
@@ -31,7 +31,7 @@ export type OrchestrationReads = {
   }
   workerWorktreeUses: {
     args: { worktreeIds: readonly string[] }
-    value: WorkerWorktreeUseRow[]
+    value: ActiveWorkerWorktreeUseRow[]
   }
   botOrchestrationRows: {
     args: { worktreeIds: readonly string[] }

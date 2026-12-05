@@ -16,7 +16,7 @@ import { readWorkerTerminalListPage } from '../worker-terminal/worker-terminal-l
 import { readWorkerReportWaitRows } from '../worker-terminal/worker-report-wait-rows-read'
 import {
   listWorkerCreatedWorktrees,
-  readWorkerWorktreeUseRows
+  readActiveWorkerWorktreeUseRows
 } from '../worker-dispatch/worker-created-worktrees'
 import { queryBotOrchestrationRows } from '../../../../workspaces/cleanup/workspace-cleanup-bot-orchestration-queries'
 import type { OrchestrationDbConnection } from '../orchestration-db'
@@ -53,7 +53,8 @@ const IN_PLACE: {
   workerReportWaitRows: (connection, args) => readWorkerReportWaitRows(connection, args.runId),
   workerCreatedWorktrees: (connection, args) =>
     listWorkerCreatedWorktrees(connection, args.worktreeIds),
-  workerWorktreeUses: (connection, args) => readWorkerWorktreeUseRows(connection, args.worktreeIds),
+  workerWorktreeUses: (connection, args) =>
+    readActiveWorkerWorktreeUseRows(connection, args.worktreeIds),
   botOrchestrationRows: (connection, args) =>
     queryBotOrchestrationRows(connection, args.worktreeIds)
 }

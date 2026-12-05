@@ -10,7 +10,7 @@ import { readWorkerTerminalListPage } from '../worker-terminal/worker-terminal-l
 import { readWorkerReportWaitRows } from '../worker-terminal/worker-report-wait-rows-read'
 import {
   listWorkerCreatedWorktrees,
-  readWorkerWorktreeUseRows
+  readActiveWorkerWorktreeUseRows
 } from '../worker-dispatch/worker-created-worktrees'
 import { queryBotOrchestrationRows } from '../../../../workspaces/cleanup/workspace-cleanup-bot-orchestration-queries'
 import type { OrchestrationDbConnection } from '../orchestration-db'
@@ -77,7 +77,7 @@ function runRead(
     case 'workerCreatedWorktrees':
       return listWorkerCreatedWorktrees(connection, request.args.worktreeIds)
     case 'workerWorktreeUses':
-      return readWorkerWorktreeUseRows(connection, request.args.worktreeIds)
+      return readActiveWorkerWorktreeUseRows(connection, request.args.worktreeIds)
     case 'botOrchestrationRows':
       return queryBotOrchestrationRows(connection, request.args.worktreeIds)
   }

@@ -30,6 +30,7 @@ import {
   resolveWorktreeHostRouting,
   type LaunchHostRepo
 } from '../catalog/worktree-launch-host-repo'
+import { LiveChildWorkerRemovalRefusalError } from '../removal/live-child-worker-refusal'
 import type {
   LifecycleCommand,
   LifecycleDeleteOptions,
@@ -86,8 +87,8 @@ export function closeOutcome(result: RuntimeWorktreeTerminalCloseResult): Lifecy
 
 /** A delete whose PTY stop went unproven (not seen live) lost contact; any other error is definite. */
 export function deleteLostContact(error: unknown): boolean {
-  // The session gate answered; path text quoting a PTY marker is not lost contact.
-  if (isProvenSessionRefusal(error)) {
+  // The session or child-worker gate answered; path text quoting a PTY marker is not lost contact.
+  if (isProvenSessionRefusal(error) || error instanceof LiveChildWorkerRemovalRefusalError) {
     return false
   }
   if (!(error instanceof Error)) {
