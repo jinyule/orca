@@ -87,18 +87,19 @@ export function hasAcceptedOrdinarySubmissionAfter(
   excludeItemId: string,
   minFence?: number
 ): boolean {
-  // Filter in SQL before reading admission_body_json so pre-switch prompts copy zero body bytes.
+  // Bound the index range by accepted_sequence in SQL so pre-switch attempts are never scanned or copied.
   const rows =
     minFence !== undefined
       ? db
           .prepare(`SELECT item_id, admission_body_json
             FROM journal_submission_attempts INDEXED BY journal_submission_acceptance
             WHERE session_id=? AND epoch=? AND dispatch_state='accepted'
-              AND accepted_sequence IS NOT NULL AND dispatch_fence>=? AND dispatch_fence<? AND item_id<>?
+              AND accepted_sequence IS NOT NULL AND accepted_sequence>=? AND dispatch_fence>=? AND dispatch_fence<? AND item_id<>?
             ORDER BY accepted_sequence DESC LIMIT ?`)
           .all(
             target.sessionId,
             target.epoch,
+            minSequence,
             minFence,
             beforeFence,
             excludeItemId,

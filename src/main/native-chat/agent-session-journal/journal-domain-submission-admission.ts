@@ -23,7 +23,7 @@ import {
   replaceJournalDomainQueueRow,
   type JournalDomainQueueRow
 } from './journal-domain-queue-rows'
-import { retainQueueBatchFallback } from './journal-domain-queue-batch'
+import { retainQueueBatchFallback } from './journal-domain-queue-batch-body'
 import {
   journalDomainEditLeaseDeadline,
   retireJournalDomainEditHolds

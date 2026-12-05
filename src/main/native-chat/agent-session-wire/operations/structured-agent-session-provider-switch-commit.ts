@@ -113,6 +113,7 @@ export async function commitProviderSwitchOnRecord(
     accountHome: AgentSessionAccountHome
     options?: Record<string, string>
     permissionMode?: string
+    submissionSequence?: number
   }
 ): Promise<AgentSessionRecord> {
   const now = context.now()
@@ -135,8 +136,13 @@ export async function commitProviderSwitchOnRecord(
       ? (hadDividerId ?? `harness-switch:${session.journal.cursor().sequence}`)
       : undefined
   const switchBoundaryOperationId = `switch:${now}:${target.provider}`
-  // Use physicalCursor so imported transcripts match the physical epoch for late-dispatch guards.
-  const switchedAtPosition = session.journal.physicalCursor()
+  // Anchor at min(physicalCursor, switchingSubmissionSequence) so the index range scan includes
+  // the switching send itself while stopping before all earlier pre-switch attempts in O(1).
+  const physicalCursor = session.journal.physicalCursor()
+  const switchedAtPosition =
+    target.submissionSequence !== undefined && target.submissionSequence < physicalCursor.sequence
+      ? { epoch: physicalCursor.epoch, sequence: target.submissionSequence }
+      : physicalCursor
   const handoff =
     hasHistory && !restorePrevious
       ? buildProviderSwitchHandoff({

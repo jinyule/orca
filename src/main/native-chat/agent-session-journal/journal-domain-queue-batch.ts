@@ -29,13 +29,7 @@ import {
   queuedMessagePublishedBytesRefusal
 } from './queued-messages/queued-message-published-bytes'
 import type { QueuedMessageRow } from './queued-messages/queued-message-table'
-import {
-  combinedQueueBatchBody,
-  refuseJournalQueueBatch,
-  retainQueueBatchFallback
-} from './journal-domain-queue-batch-body'
-
-export { retainQueueBatchFallback }
+import { combinedQueueBatchBody, refuseJournalQueueBatch } from './journal-domain-queue-batch-body'
 
 /** The displayed batch and current-work check share the submission transaction. */
 export function admitJournalQueueBatch(
@@ -110,8 +104,16 @@ export function admitJournalQueueBatch(
     refuseJournalQueueBatch(compatible.block)
   }
   const rowById = new Map(rows.map((row) => [row.card.messageId, row]))
+  const otherBytes = live.reduce(
+    (total, { card }) =>
+      requested.has(card.messageId) || (card.state !== 'waiting' && card.state !== 'returned')
+        ? total
+        : total + publishedQueuedBodyBytes(card.body),
+    0
+  )
   return {
     provider: work.record.provider,
+    otherBytes,
     runs: compatible.runs.map((run) => ({
       cards: run.cards,
       rows: run.cards.map((card) => rowById.get(card.messageId)!),
@@ -132,7 +134,13 @@ export function applyJournalDomainQueueBatch(
   savedAt: number
 ) {
   const { clientMessageId, fence } = operation
-  const { provider, runs } = admitJournalQueueBatch(db, target, operation, facts, savedAt)
+  const { provider, otherBytes, runs } = admitJournalQueueBatch(
+    db,
+    target,
+    operation,
+    facts,
+    savedAt
+  )
   const firstRun = runs[0]
   if (!firstRun) {
     throw new Error('queue batch produced no submissions')
@@ -144,13 +152,6 @@ export function applyJournalDomainQueueBatch(
     body: run.rows.length === 1 ? run.cards[0]!.body : combinedQueueBatchBody(run.cards)
   }))
   if (preparedRuns.length > 0) {
-    const otherBytes = Number(
-      db
-        .prepare(`SELECT COALESCE(SUM(length(CAST(json_extract(payload_json,'$.body') AS BLOB))),0) AS bytes
-          FROM journal_queue_cards WHERE session_id=? AND epoch=? AND state IN ('waiting','returned')
-            AND message_id NOT IN (SELECT value FROM json_each(?))`)
-        .get(target.sessionId, target.epoch, JSON.stringify(operation.batch.messageIds))!.bytes
-    )
     const remainingBytes = preparedRuns.reduce(
       (total, entry) => total + publishedQueuedBodyBytes(entry.body),
       otherBytes

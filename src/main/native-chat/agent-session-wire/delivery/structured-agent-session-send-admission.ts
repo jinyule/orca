@@ -149,9 +149,8 @@ export async function admitStructuredAgentSessionSend(
     return { ok: false as const, refusal: captured.refusal }
   }
   const session = context.sessions.get(ctx.sessionId)
-  let queueIfOwed = false
-  if (picksOtherAgent && !queueOnly && (ctx.journal.queuedMessages.waitingCount() ?? 0) === 0) {
-    queueIfOwed = Boolean(
+  const checkSwitchWorkOwed = async (): Promise<boolean> => {
+    const busyNow = Boolean(
       context.startFlights?.get(ctx.sessionId) ||
       session?.child?.phase === 'starting' ||
       session?.child?.close ||
@@ -159,11 +158,21 @@ export async function admitStructuredAgentSessionSend(
       context.deps.adapter.holdsDispatch?.(ctx.sessionId) === true ||
       (session?.child?.heldSends?.()?.size ?? 0) > 0
     )
-    if (!queueIfOwed && (await ctx.currentWork?.())?.working() !== true) {
-      queueIfOwed =
-        (await context.readStopping(ctx.sessionId)) ||
-        Boolean(record && context.deps.hasOpenDispatch?.(record))
+    if (busyNow || (await ctx.currentWork?.())?.working() === true) {
+      return busyNow
     }
+    return (
+      (await context.readStopping(ctx.sessionId)) ||
+      Boolean(record && context.deps.hasOpenDispatch?.(record))
+    )
+  }
+  // When waiting cards exist, try queue-only admission first (zero work/stopping/custody probes).
+  // If all waiting cards are paused/edit-held, it returns 'immediate' and falls back to the owed check.
+  const tryQueueBehindWaiting =
+    picksOtherAgent && !queueOnly && (ctx.journal.queuedMessages.waitingCount() ?? 0) > 0
+  let queueIfOwed = false
+  if (picksOtherAgent && !queueOnly && !tryQueueBehindWaiting) {
+    queueIfOwed = await checkSwitchWorkOwed()
   }
   const fromPerson = params.userSend === true || params.personsMessage === true
   const source = fromPerson
@@ -172,7 +181,7 @@ export async function admitStructuredAgentSessionSend(
       ? AGENT_MESSAGE_SOURCE
       : undefined
   let refused: { error: unknown } | undefined
-  try {
+  const writeAdmission = async (mode: { queueOnly: boolean; queueIfOwed: boolean }) => {
     const commit = await ctx.journal.write(
       {
         kind: 'send-admission',
@@ -195,8 +204,8 @@ export async function admitStructuredAgentSessionSend(
         fromAgent: !fromPerson && params.body.from !== undefined,
         // Never steer a message meant for another agent into the running turn.
         deliveryMode: picksOtherAgent || params.delivery === 'queue-if-active' ? 'queue' : 'steer',
-        ...(queueIfOwed ? { queueIfOwed: true as const } : {}),
-        ...(queueOnly ? { queueOnly: true } : {}),
+        ...(mode.queueIfOwed ? { queueIfOwed: true as const } : {}),
+        ...(mode.queueOnly ? { queueOnly: true } : {}),
         ...(params.usageLimitContinuationOfTurnItemId !== undefined
           ? { continuationOfTurnItemId: params.usageLimitContinuationOfTurnItemId }
           : params.failedTurnContinuationOfTurnItemId !== undefined
@@ -234,7 +243,17 @@ export async function admitStructuredAgentSessionSend(
       }
     )
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: this named command returns its admission result.
-    const result = commit.value as JournalSendAdmissionResult
+    return commit.value as JournalSendAdmissionResult
+  }
+  try {
+    let result = await writeAdmission({
+      queueOnly: queueOnly || tryQueueBehindWaiting,
+      queueIfOwed
+    })
+    if (result.kind === 'immediate' && tryQueueBehindWaiting) {
+      queueIfOwed = await checkSwitchWorkOwed()
+      result = await writeAdmission({ queueOnly: false, queueIfOwed })
+    }
     if (result.kind === 'immediate') {
       if (!queueOnly) {
         throw new Error('send admission did not accept the message')

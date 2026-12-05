@@ -260,7 +260,8 @@ export function createHostProviderSwitchHooks(
         provider: target.agent,
         accountHome: existing.accountHome,
         options,
-        permissionMode
+        permissionMode,
+        submissionSequence: submission.acceptedSequence ?? submission.submittedSequence
       })
       // Announce switching sends at handover, never before the send reply or a failed switch.
       const body = await session.journal.reads.itemBody(
