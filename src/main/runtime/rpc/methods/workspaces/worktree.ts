@@ -37,6 +37,7 @@ import { WORKTREE_CATALOG_METHODS } from './worktree-catalog-methods'
 import { WORKTREE_PROVISIONED_ROOT_METHOD } from './worktree-provisioned-root-method'
 import { waitsForWorktreeRemoval } from '../../workspace-client-views/worktree-removal-marker-projection'
 import { queueWorkspaceDelete } from '../../../workspaces/lifecycle/workspace-lifecycle-commands'
+import { refuseLiveChildWorkers } from '../../../workspaces/removal/live-child-worker-refusal'
 import { WORKTREE_SLEEP_METHOD } from './worktree-sleep-method'
 import { WORKTREE_SHOW_METHOD } from './worktree-show-method'
 import { WORKTREE_SET_METHOD } from './worktree-set-method'
@@ -226,10 +227,12 @@ export const WORKTREE_METHODS = [
         params.worktree,
         params.hostId
       )
+      let resolved: Awaited<ReturnType<typeof runtime.showManagedWorktree>> | undefined
       // Older mobile omits hostId; resolve ambiguity before pinning removal and refuse ids shared by two hosts.
       if (!resolvedHostId) {
         try {
-          resolvedHostId = (await runtime.showManagedWorktree(params.worktree)).hostId
+          resolved = await runtime.showManagedWorktree(params.worktree)
+          resolvedHostId = resolved.hostId
           if (!resolvedHostId) {
             throw new Error('worktree.rm could not resolve the workspace host')
           }
@@ -248,7 +251,8 @@ export const WORKTREE_METHODS = [
         params.worktree,
         resolvedHostId,
         params,
-        (removal) => {
+        async (removal) => {
+          await refuseLiveChildWorkers(runtime, params.worktree, removal.hostId, resolved)
           const options = {
             ...removal,
             waitForBackgroundRemoval: waitsForWorktreeRemoval(context, params)

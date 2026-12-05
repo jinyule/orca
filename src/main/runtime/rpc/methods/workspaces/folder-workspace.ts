@@ -2,6 +2,7 @@ import { defineMethod } from '../../core'
 import { resolveRpcWorkspaceCreatorProvenance } from '../../callers/workspace-creator-context'
 import { terminalImageViewerSupported } from '../../../terminal/launch/terminal-image-viewer-env'
 import { assertNotBotGroupHomeFolderWorkspace } from '../../../../bots/bot-group-runtime'
+import { refuseRemovalWithLiveChildWorkers } from '../../../workspaces/removal/live-child-worker-refusal'
 import {
   FolderWorkspaceCreate,
   FolderWorkspaceDelete,
@@ -64,6 +65,14 @@ export const FOLDER_WORKSPACE_METHODS = [
     params: FolderWorkspaceDelete,
     handler: async (params, { runtime }) => {
       assertNotBotGroupHomeFolderWorkspace(runtime, params.folderWorkspaceId)
+      await refuseRemovalWithLiveChildWorkers(
+        runtime,
+        typeof runtime.requireStore === 'function' ? runtime.requireStore() : null,
+        {
+          kind: 'folder',
+          folderWorkspaceId: params.folderWorkspaceId
+        }
+      )
       return runtime.deleteFolderWorkspace(params.folderWorkspaceId, {
         requireUniqueId: params.requireUniqueId,
         runHooks: params.runHooks,

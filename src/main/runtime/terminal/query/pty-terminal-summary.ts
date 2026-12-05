@@ -221,7 +221,7 @@ export abstract class OrcaRuntimeWithBuildPtyTerminalSummary extends OrcaRuntime
     return this.handles.has(handle) || named !== undefined
   }
 
-  protected getLivePtyForHandle(
+  getLivePtyForHandle(
     handle: string,
     context?: TerminalIdentityReadContext
   ): {

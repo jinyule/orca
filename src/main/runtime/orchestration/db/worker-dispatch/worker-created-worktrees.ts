@@ -15,7 +15,7 @@ export type WorkerCreatedWorktree = {
   released: boolean
 }
 
-type WorkerWorktreeUseRow = {
+export type WorkerWorktreeUseRow = {
   dispatch_id: string
   worktree_id: string
   state: WorkerDispatchState
@@ -86,7 +86,7 @@ export function listWorkerCreatedWorktrees(
   return created
 }
 
-function readWorkerWorktreeUseRows(
+export function readWorkerWorktreeUseRows(
   db: OrchestrationDbConnection,
   scopedWorktreeIds: readonly string[] | null
 ): WorkerWorktreeUseRow[] {
@@ -104,7 +104,11 @@ function readWorkerWorktreeUseRows(
       )
       .all() as WorkerWorktreeUseRow[]
   }
-  const worktreeJson = JSON.stringify(scopedWorktreeIds)
+  const uniqueIds = [...new Set(scopedWorktreeIds)]
+  if (uniqueIds.length === 0) {
+    return []
+  }
+  const worktreeJson = JSON.stringify(uniqueIds)
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the query selects exactly these columns.
   return db.db
     .prepare(
