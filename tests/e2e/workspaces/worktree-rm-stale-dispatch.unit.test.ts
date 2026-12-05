@@ -344,6 +344,73 @@ it('fences live child PTYs by execution host, checks workspace-lineage fallbacks
       })
     ).resolves.toBeUndefined()
 
+    // Equivalent Windows casing in worker_dispatches still matches canonical lineage and refuses removal.
+    const winLiveParent = 'repo::C:/LiveParent'
+    const winLiveChild = 'repo::C:/LiveChild'
+    store.setWorktreeMeta(hostWorktreeTarget({ id: winLiveParent, hostId: 'local' }), {
+      instanceId: 'win-live-parent'
+    })
+    store.setWorktreeMeta(hostWorktreeTarget({ id: winLiveChild, hostId: 'local' }), {
+      instanceId: 'win-live-child'
+    })
+    linkChildWorktree(
+      store,
+      { id: winLiveParent, instanceId: 'win-live-parent' },
+      { id: winLiveChild, instanceId: 'win-live-child' }
+    )
+    runtime.registerPty('pty-win-live', winLiveChild)
+    const winLiveHandle = (await runtime.listTerminals(`id:${winLiveChild}`, 10)).terminals[0]
+      ?.handle
+    expect(winLiveHandle).toEqual(expect.any(String))
+    db.db
+      .prepare(
+        `INSERT INTO worker_dispatches (dispatch_id, state, worktree_id, agent_terminal_handle)
+         VALUES ('win-case-worker', 'ready', ?, ?)`
+      )
+      .run('repo::c:/livechild', winLiveHandle ?? '')
+    await expect(
+      refuseRemovalWithLiveChildWorkers(runtime, store, {
+        kind: 'worktree',
+        selector: `id:${winLiveParent}`,
+        hostId: 'local'
+      })
+    ).rejects.toBeInstanceOf(LiveChildWorkerRemovalRefusalError)
+
+    // Approved nested removal checks intermediate nested worktrees too (A -> B -> C where C is live).
+    const nestedOuter = addWorktree('nested-outer')
+    const nestedMiddle = addWorktree('nested-middle')
+    const nestedLeaf = addWorktree('nested-leaf')
+    linkChildWorktree(
+      store,
+      { id: nestedOuter.id, instanceId: 'nested-outer' },
+      { id: nestedMiddle.id, instanceId: 'nested-middle' }
+    )
+    linkChildWorktree(
+      store,
+      { id: nestedMiddle.id, instanceId: 'nested-middle' },
+      { id: nestedLeaf.id, instanceId: 'nested-leaf' }
+    )
+    runtime.registerPty('pty-nested-leaf', nestedLeaf.id)
+    const nestedLeafHandle = (await runtime.listTerminals(`id:${nestedLeaf.id}`, 10)).terminals[0]
+      ?.handle
+    expect(nestedLeafHandle).toEqual(expect.any(String))
+    db.db
+      .prepare(
+        `INSERT INTO worker_dispatches (dispatch_id, state, worktree_id, agent_terminal_handle)
+         VALUES ('nested-leaf-worker', 'ready', ?, ?)`
+      )
+      .run(nestedLeaf.id, nestedLeafHandle ?? '')
+    await expect(
+      refuseRemovalWithLiveChildWorkers(runtime, store, {
+        kind: 'worktree',
+        selector: `id:${nestedOuter.id}`,
+        hostId: 'local',
+        approvedNestedWorktrees: [{ path: nestedMiddle.path }]
+      })
+    ).rejects.toThrow(
+      `Cannot remove nested-middle: a worker is still running in child workspace nested-leaf (${nestedLeafHandle}).`
+    )
+
     // Settled rows with large effects payloads are filtered out in SQL before crossing the worker boundary.
     db.db
       .prepare(

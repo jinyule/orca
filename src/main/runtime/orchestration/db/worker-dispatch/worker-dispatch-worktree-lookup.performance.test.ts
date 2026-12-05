@@ -1,11 +1,18 @@
 // Fleet-scale stall fix (#51980): workspaceMadeForWorker previously scanned all worker_dispatches rows with
 // json_valid/json_extract on the Electron main thread. Guards that both branches seek via index.
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OrchestrationDb } from '../orchestration-db'
 import {
   WORKSPACE_MADE_FOR_WORKER_SQL,
   workspaceMadeForWorker
 } from '../../../rpc/methods/orchestration/worker/release/chat-worker-release-sleep'
+import {
+  ACTIVE_WORKER_WORKTREE_USES_SQL,
+  readActiveWorkerWorktreeUseRows
+} from './worker-created-worktrees'
+import { refuseRemovalWithLiveChildWorkers } from '../../../workspaces/removal/live-child-worker-refusal'
+import type { RuntimeStore } from '../../../construction/runtime-store-contract'
+import type { WorktreeLineage } from '../../../../../shared/worktree/lineage-types'
 
 function planDetails(db: OrchestrationDb, sql: string, ...params: string[]): string[] {
   return db.db
@@ -69,5 +76,72 @@ describe('worker_dispatches worktree lookup performance contract', () => {
     expect(workspaceMadeForWorker(db, targetDispatch.id, targetWt)).toBe(true)
     insertWorker.run('ctx_other', targetWt, '[]', '{}')
     expect(workspaceMadeForWorker(db, targetDispatch.id, targetWt)).toBe(false)
+  })
+
+  it('uses active partial indexes without scanning settled child history and bounds metadata fallback scans', async () => {
+    const db = new OrchestrationDb(':memory:')
+    dbs.push(db)
+
+    const targetChild = 'repo::C:/LongLivedChild'
+    const insertSettled = db.db.prepare(
+      `INSERT INTO worker_dispatches (dispatch_id, state, worktree_id, agent_terminal_handle, effects)
+       VALUES (?, 'succeeded', ?, ?, ?)`
+    )
+    db.db.exec('BEGIN')
+    for (let i = 0; i < 2000; i += 1) {
+      insertSettled.run(`settled_${i}`, targetChild, `term_old_${i}`, 'x'.repeat(256))
+    }
+    db.db
+      .prepare(
+        `INSERT INTO worker_dispatches (dispatch_id, state, worktree_id, agent_terminal_handle)
+         VALUES ('active_1', 'ready', ?, 'term_live_1')`
+      )
+      .run('repo::c:/longlivedchild')
+    db.db.exec('COMMIT')
+
+    const details = planDetails(db, ACTIVE_WORKER_WORKTREE_USES_SQL)
+    expect(details.some((line) => line.includes('idx_worker_dispatches_recoverable'))).toBe(true)
+    expect(
+      details.some((line) => line.includes('idx_remote_dispatch_attachments_active_pane'))
+    ).toBe(true)
+    expect(readActiveWorkerWorktreeUseRows(db, [targetChild])).toEqual([
+      {
+        dispatch_id: 'active_1',
+        state: 'ready',
+        terminal_handle: 'term_live_1',
+        worktree_id: 'repo::c:/longlivedchild'
+      }
+    ])
+
+    // Unrelated SSH lineage entries must trigger zero whole-metadata projections on a childless local removal.
+    const lineage: Record<string, WorktreeLineage> = {}
+    for (let i = 0; i < 750; i += 1) {
+      lineage[`ssh-repo::/child/${i}`] = {
+        worktreeId: `ssh-repo::/child/${i}`,
+        worktreeInstanceId: `inst-child-${i}`,
+        parentWorktreeId: `ssh-repo::/parent/${i}`,
+        parentWorktreeInstanceId: `inst-parent-${i}`,
+        origin: 'orchestration',
+        capture: { source: 'orchestration-context', confidence: 'explicit' },
+        createdAt: 1
+      }
+    }
+    const getAllWorktreeMetaForHost = vi.fn(() => ({}))
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: guard reads only these store members.
+    const store = {
+      getRepos: () => [],
+      getAllWorktreeLineage: () => lineage,
+      getAllWorkspaceLineage: () => ({}),
+      peekWorktreeMetaForHost: (id: string) =>
+        id === 'local-repo::/target' ? { instanceId: 'inst-target' } : undefined,
+      getAllWorktreeMetaForHost
+    } as unknown as RuntimeStore
+
+    await refuseRemovalWithLiveChildWorkers({ getExistingOrchestrationDb: () => db }, store, {
+      kind: 'worktree',
+      selector: 'id:local-repo::/target',
+      hostId: 'local'
+    })
+    expect(getAllWorktreeMetaForHost).toHaveBeenCalledTimes(0)
   })
 })

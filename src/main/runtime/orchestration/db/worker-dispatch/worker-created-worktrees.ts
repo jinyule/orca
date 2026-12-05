@@ -7,6 +7,8 @@ import { dispatchCompletionEpoch } from '../dispatch-context/dispatch-completion
 import type { OrchestrationDbConnection } from '../orchestration-db'
 import { parseWorkerTerminalPriorOwnerIds } from '../pane-key-match'
 import { readWorkerTerminalHostScope } from '../../../../../shared/orchestration/workers/worker-terminal-host-scope'
+import { worktreeIdentityKey } from '../../../../../shared/worktree/id'
+import { potentiallyLiveRemoteAttachmentSql } from '../federation/remote-attachment-liveness'
 
 export type WorkerCreatedWorktree = {
   /** When the newest creating worker's terminal started; a workspace made later at that path is not the worker's. */
@@ -93,42 +95,31 @@ export function listWorkerCreatedWorktrees(
   return created
 }
 
-const SETTLED_STATE_PLACEHOLDERS = WORKER_SETTLED_STATES.map(() => '?').join(', ')
+export const ACTIVE_WORKER_WORKTREE_USES_SQL = `SELECT dispatch_id, state, agent_terminal_handle AS terminal_handle,
+        (${WORKER_DISPATCH_WORKTREE_EXPR}) AS worktree_id
+   FROM worker_dispatches INDEXED BY idx_worker_dispatches_recoverable
+  WHERE ${potentiallyLiveRemoteAttachmentSql()}
+    AND agent_terminal_handle IS NOT NULL
+    AND (${WORKER_DISPATCH_WORKTREE_EXPR}) IS NOT NULL
+ UNION ALL
+ SELECT dispatch_id, state, terminal_handle, worktree_id
+   FROM remote_dispatch_attachments INDEXED BY idx_remote_dispatch_attachments_active_pane
+  WHERE ${potentiallyLiveRemoteAttachmentSql()}
+    AND terminal_handle IS NOT NULL
+    AND worktree_id IS NOT NULL`
 
-/** Unsettled dispatches that hold a terminal handle for these workspaces; skips settled history and effects. */
+/** Active dispatches holding a terminal handle for these workspaces; partial indexes skip settled history. */
 export function readActiveWorkerWorktreeUseRows(
   db: OrchestrationDbConnection,
   scopedWorktreeIds: readonly string[]
 ): ActiveWorkerWorktreeUseRow[] {
-  const uniqueIds = [...new Set(scopedWorktreeIds)]
-  if (uniqueIds.length === 0) {
+  const targetKeys = new Set(scopedWorktreeIds.map((id) => worktreeIdentityKey(id)))
+  if (targetKeys.size === 0) {
     return []
   }
-  const worktreeJson = JSON.stringify(uniqueIds)
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the query selects exactly these columns.
-  return db.db
-    .prepare(
-      `SELECT w.dispatch_id, w.state, w.agent_terminal_handle AS terminal_handle,
-              (${WORKER_DISPATCH_WORKTREE_EXPR}) AS worktree_id
-         FROM json_each(?) AS target
-         CROSS JOIN worker_dispatches AS w
-           ON (${WORKER_DISPATCH_WORKTREE_EXPR}) = target.value
-        WHERE w.agent_terminal_handle IS NOT NULL
-          AND w.state NOT IN (${SETTLED_STATE_PLACEHOLDERS})
-       UNION ALL
-       SELECT r.dispatch_id, r.state, r.terminal_handle, r.worktree_id
-         FROM json_each(?) AS target
-         CROSS JOIN remote_dispatch_attachments AS r
-           ON r.worktree_id = target.value
-        WHERE r.terminal_handle IS NOT NULL
-          AND r.state NOT IN (${SETTLED_STATE_PLACEHOLDERS})`
-    )
-    .all(
-      worktreeJson,
-      ...WORKER_SETTLED_STATES,
-      worktreeJson,
-      ...WORKER_SETTLED_STATES
-    ) as ActiveWorkerWorktreeUseRow[]
+  const rows = db.db.prepare(ACTIVE_WORKER_WORKTREE_USES_SQL).all() as ActiveWorkerWorktreeUseRow[]
+  return rows.filter((row) => targetKeys.has(worktreeIdentityKey(row.worktree_id)))
 }
 
 function readWorkerWorktreeUseRows(

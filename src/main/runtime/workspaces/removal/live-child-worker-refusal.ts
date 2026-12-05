@@ -1,5 +1,4 @@
 import {
-  getRepoExecutionHostId,
   parseExecutionHostId,
   type ExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
@@ -8,10 +7,12 @@ import {
   parseWorkspaceKey
 } from '../../../../shared/workspace/identity/workspace-scope'
 import {
+  composeWorktreeId,
   splitWorktreeId,
   worktreeIdentityKey,
   worktreeIdsEqual
 } from '../../../../shared/worktree/id'
+import type { NestedWorktreeRemovalApproval } from '../../../../shared/worktree/removal/nested-removal'
 import type { OrcaRuntimeService } from '../../orca-runtime'
 import type { RuntimeStore } from '../../construction/runtime-store-contract'
 import { orchestrationReader } from '../../orchestration/db/reader-worker/orchestration-reader-client'
@@ -22,6 +23,14 @@ import {
   type RuntimePtyWorktreeRecord
 } from '../../terminal/records/runtime-terminal-state-records'
 import { parseExactWorktreeIdSelector } from '../catalog/runtime-worktree-selection'
+import {
+  collectWorkspaceLineageChildren,
+  collectWorktreeChildren,
+  createWorktreeMetaLookup,
+  formatFolderLabel,
+  formatWorktreeLabel,
+  type DiscoveredChild
+} from './live-child-worker-lineage'
 import { worktreePtyBelongsToHost, type WorktreePtyHostFence } from './worktree-pty-host-fence'
 
 /** Definite refusal for a live child worker; user-chosen workspace labels must not look like lost contact. */
@@ -33,6 +42,7 @@ export type LiveChildWorkerRefusalParent =
       selector: string
       hostId?: string
       resolved?: { id: string; path: string; displayName?: string; instanceId?: string }
+      approvedNestedWorktrees?: readonly Pick<NestedWorktreeRemovalApproval, 'path'>[]
     }
   | { kind: 'folder'; folderWorkspaceId: string }
 
@@ -42,44 +52,6 @@ type LiveChildWorkerRefusalRuntime = Partial<
     'getExistingOrchestrationDb' | 'getLivePtyForHandle' | 'requireStore' | 'showManagedWorktree'
   >
 >
-
-type DiscoveredChild = { worktreeId: string; hostId: ExecutionHostId | undefined }
-
-function readWorktreeMeta(
-  store: RuntimeStore,
-  worktreeId: string,
-  hostId: ExecutionHostId | undefined
-) {
-  const direct =
-    hostId && store.peekWorktreeMetaForHost
-      ? store.peekWorktreeMetaForHost(worktreeId, hostId)
-      : store.getWorktreeMeta?.(worktreeId)
-  if (direct) {
-    return direct
-  }
-  const all =
-    hostId && store.getAllWorktreeMetaForHost
-      ? store.getAllWorktreeMetaForHost(hostId)
-      : store.getAllWorktreeMeta?.()
-  const targetKey = worktreeIdentityKey(worktreeId)
-  return Object.entries(all ?? {}).find(([id]) => worktreeIdentityKey(id) === targetKey)?.[1]
-}
-
-function inferWorktreeChildHostId(
-  store: RuntimeStore,
-  childWorktreeId: string,
-  inheritedHostId: ExecutionHostId | undefined
-): ExecutionHostId | undefined {
-  const known =
-    inheritedHostId ??
-    parseExecutionHostId(readWorktreeMeta(store, childWorktreeId, undefined)?.hostId)?.id
-  if (known) {
-    return known
-  }
-  const repoId = splitWorktreeId(childWorktreeId)?.repoId
-  const repos = repoId ? store.getRepos().filter((repo) => repo.id === repoId) : []
-  return repos.length === 1 ? getRepoExecutionHostId(repos[0]) : undefined
-}
 
 function ptyMatchesExecutionHost(
   pty: Pick<RuntimePtyWorktreeRecord, 'ptyId' | 'connectionId'>,
@@ -96,128 +68,25 @@ function ptyMatchesExecutionHost(
   return worktreePtyBelongsToHost(pty.ptyId, pty.connectionId, fence)
 }
 
-function formatFolderLabel(store: RuntimeStore, folderWorkspaceId: string): string {
-  const folder =
-    store.getFolderWorkspace?.(folderWorkspaceId) ??
-    store.getFolderWorkspaces?.().find((entry) => entry.id === folderWorkspaceId)
-  return folder?.name?.trim() || folderWorkspaceId
-}
-
-function formatWorktreeLabel(
-  store: RuntimeStore,
-  worktreeId: string,
-  hostId: ExecutionHostId | undefined,
-  displayName?: string
-): string {
-  const name =
-    readWorktreeMeta(store, worktreeId, hostId)?.displayName?.trim() || displayName?.trim()
-  if (name) {
-    return name
-  }
-  const worktreePath = splitWorktreeId(worktreeId)?.worktreePath
-  if (!worktreePath) {
-    return worktreeId
-  }
-  const trimmed = worktreePath.replace(/[\\/]+$/, '')
-  return trimmed.split(/[\\/]/).at(-1) || trimmed
-}
-
-function formatChildLabel(
-  store: RuntimeStore,
-  childWorktreeId: string,
-  hostId: ExecutionHostId | undefined
-): string {
-  const scope = parseWorkspaceKey(childWorktreeId)
-  return scope?.type === 'folder'
-    ? formatFolderLabel(store, scope.folderWorkspaceId)
-    : formatWorktreeLabel(store, childWorktreeId, hostId)
-}
-
-function collectWorkspaceLineageChildren(
-  store: RuntimeStore,
-  children: Map<string, DiscoveredChild>,
-  matchesParent: (parentKey: string, parentInstanceId: string | null | undefined) => boolean,
-  inheritedHostId: ExecutionHostId | undefined
-): void {
-  for (const [key, edge] of Object.entries(store.getAllWorkspaceLineage?.() ?? {})) {
-    const scope = matchesParent(edge.parentWorkspaceKey, edge.parentInstanceId)
-      ? parseWorkspaceKey(edge.childWorkspaceKey || key)
-      : null
-    if (!scope) {
-      continue
-    }
-    if (scope.type === 'worktree') {
-      const childHostId = inferWorktreeChildHostId(store, scope.worktreeId, inheritedHostId)
-      const childInstanceId = readWorktreeMeta(store, scope.worktreeId, childHostId)?.instanceId
-      if (!childInstanceId || !edge.childInstanceId || edge.childInstanceId === childInstanceId) {
-        const childKey = worktreeIdentityKey(scope.worktreeId)
-        if (!children.has(childKey)) {
-          children.set(childKey, { worktreeId: scope.worktreeId, hostId: childHostId })
-        }
-      }
-    } else if (!edge.childInstanceId || edge.childInstanceId === scope.folderWorkspaceId) {
-      const folderId = folderWorkspaceKey(scope.folderWorkspaceId)
-      if (!children.has(folderId)) {
-        children.set(folderId, { worktreeId: folderId, hostId: undefined })
-      }
-    }
-  }
-}
-
-function findWorktreeChildren(
-  store: RuntimeStore,
-  parentWorktreeId: string,
-  parentInstanceId: string | undefined,
-  hostId: ExecutionHostId | undefined
-): Map<string, DiscoveredChild> {
-  const children = new Map<string, DiscoveredChild>()
-  for (const [key, edge] of Object.entries(store.getAllWorktreeLineage?.() ?? {})) {
-    const childId = edge.worktreeId || key
-    const childInstanceId = readWorktreeMeta(store, childId, hostId)?.instanceId
-    const parentMatches =
-      worktreeIdsEqual(edge.parentWorktreeId, parentWorktreeId) &&
-      (!parentInstanceId ||
-        !edge.parentWorktreeInstanceId ||
-        edge.parentWorktreeInstanceId === parentInstanceId)
-    const childMatches =
-      !childInstanceId || !edge.worktreeInstanceId || edge.worktreeInstanceId === childInstanceId
-    if (parentMatches && childMatches) {
-      const childKey = worktreeIdentityKey(childId)
-      if (!children.has(childKey)) {
-        children.set(childKey, {
-          worktreeId: childId,
-          hostId: inferWorktreeChildHostId(store, childId, hostId)
-        })
-      }
-    }
-  }
-  // recordCreatedWorktreeLineage writes a workspace-lineage fallback when parent instance identity was unavailable.
-  collectWorkspaceLineageChildren(
-    store,
-    children,
-    (parentKey, edgeParentInstanceId) => {
-      const scope = parseWorkspaceKey(parentKey)
-      return (
-        scope?.type === 'worktree' &&
-        worktreeIdsEqual(scope.worktreeId, parentWorktreeId) &&
-        !(parentInstanceId && edgeParentInstanceId && edgeParentInstanceId !== parentInstanceId)
-      )
-    },
-    hostId
-  )
-  return children
-}
-
 export function refuseLiveChildWorkers(
   runtime: LiveChildWorkerRefusalRuntime,
-  selector: string,
+  params: {
+    worktree: string
+    approvedNestedWorktrees?: readonly Pick<NestedWorktreeRemovalApproval, 'path'>[]
+  },
   hostId?: string,
   resolved?: { id: string; path: string; displayName?: string; instanceId?: string }
 ): Promise<void> {
   return refuseRemovalWithLiveChildWorkers(
     runtime,
     typeof runtime.requireStore === 'function' ? runtime.requireStore() : null,
-    { kind: 'worktree', selector, hostId, resolved }
+    {
+      kind: 'worktree',
+      selector: params.worktree,
+      hostId,
+      resolved,
+      approvedNestedWorktrees: params.approvedNestedWorktrees
+    }
   )
 }
 
@@ -256,16 +125,17 @@ export async function refuseRemovalWithLiveChildWorkers(
     return
   }
 
-  let parentLabel: string
-  let children: Map<string, DiscoveredChild>
+  const readMeta = createWorktreeMetaLookup(store)
+  const children = new Map<string, DiscoveredChild>()
 
   if (parent.kind === 'folder') {
-    parentLabel = formatFolderLabel(store, parent.folderWorkspaceId)
-    children = new Map<string, DiscoveredChild>()
+    const parentLabel = formatFolderLabel(store, parent.folderWorkspaceId)
     const parentKey = folderWorkspaceKey(parent.folderWorkspaceId)
     collectWorkspaceLineageChildren(
       store,
+      readMeta,
       children,
+      parentLabel,
       (edgeParentKey, edgeParentInstanceId) =>
         edgeParentKey === parentKey &&
         !(edgeParentInstanceId && edgeParentInstanceId !== parent.folderWorkspaceId),
@@ -277,10 +147,34 @@ export async function refuseRemovalWithLiveChildWorkers(
     if (!target) {
       return
     }
-    const parentInstanceId =
-      target.instanceId ?? readWorktreeMeta(store, target.id, hostId)?.instanceId
-    parentLabel = formatWorktreeLabel(store, target.id, hostId, target.displayName)
-    children = findWorktreeChildren(store, target.id, parentInstanceId, hostId)
+    const targetInstanceId = target.instanceId ?? readMeta(target.id, hostId)?.instanceId
+    const targetLabel = formatWorktreeLabel(readMeta, target.id, hostId, target.displayName)
+    collectWorktreeChildren(
+      store,
+      readMeta,
+      children,
+      target.id,
+      targetInstanceId,
+      targetLabel,
+      hostId
+    )
+    const repoId = splitWorktreeId(target.id)?.repoId
+    if (repoId && parent.approvedNestedWorktrees) {
+      for (const nested of parent.approvedNestedWorktrees) {
+        const nestedId = composeWorktreeId(repoId, nested.path)
+        if (!worktreeIdsEqual(nestedId, target.id)) {
+          collectWorktreeChildren(
+            store,
+            readMeta,
+            children,
+            nestedId,
+            readMeta(nestedId, hostId)?.instanceId,
+            formatWorktreeLabel(readMeta, nestedId, hostId),
+            hostId
+          )
+        }
+      }
+    }
   }
 
   if (children.size === 0) {
@@ -308,15 +202,20 @@ export async function refuseRemovalWithLiveChildWorkers(
     const child = children.get(worktreeIdentityKey(row.worktree_id))
     const live = runtime.getLivePtyForHandle?.(row.terminal_handle)
     if (
+      !child ||
       !live?.pty.connected ||
       !ptyFiledIn(live.pty.worktreeId, row.worktree_id, 'every') ||
-      !ptyMatchesExecutionHost(live.pty, child?.hostId)
+      !ptyMatchesExecutionHost(live.pty, child.hostId)
     ) {
       continue
     }
-    const childName = formatChildLabel(store, row.worktree_id, child?.hostId)
+    const scope = parseWorkspaceKey(row.worktree_id)
+    const childName =
+      scope?.type === 'folder'
+        ? formatFolderLabel(store, scope.folderWorkspaceId)
+        : formatWorktreeLabel(readMeta, row.worktree_id, child.hostId)
     throw new LiveChildWorkerRemovalRefusalError(
-      `Cannot remove ${parentLabel}: a worker is still running in child workspace ${childName} (${row.terminal_handle}). Stop the worker or remove the child workspace first.`
+      `Cannot remove ${child.parentLabel}: a worker is still running in child workspace ${childName} (${row.terminal_handle}). Stop the worker or remove the child workspace first.`
     )
   }
 }

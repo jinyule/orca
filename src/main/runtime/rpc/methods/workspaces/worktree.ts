@@ -252,7 +252,7 @@ export const WORKTREE_METHODS = [
         resolvedHostId,
         params,
         async (removal) => {
-          await refuseLiveChildWorkers(runtime, params.worktree, removal.hostId, resolved)
+          await refuseLiveChildWorkers(runtime, params, removal.hostId, resolved)
           const options = {
             ...removal,
             waitForBackgroundRemoval: waitsForWorktreeRemoval(context, params)
