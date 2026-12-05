@@ -53,7 +53,7 @@ import {
   useFollowReassignedItem
 } from './BotItemAssigneeMenu'
 import { BotItemChatLink } from './BotItemChatLink'
-import { useBotItemLinkContext } from './bot-item-links-background'
+import { useBotItemAnswerSend, useBotItemLinkContext } from './bot-item-links-background'
 import { botItemChatTarget } from './bot-item-chat-target'
 import { BOT_ITEM_GUTTER as GUTTER } from './bot-item-gutter'
 
@@ -233,7 +233,7 @@ export function BotItemBody({
     pending.send(text, paths, view.events.at(-1)?.id ?? item.lastEventId, ...rest)
     jumpToLatest()
   }
-  const sendLatest = useLatestHandler(sendComment)
+  const sendLatest = useLatestHandler(useBotItemAnswerSend(sendComment))
   // Comment and description links open as in chat, from the bot's folder; the panel has no tab of
   // its own, so opens place beside the bot workspace's focused tab, as a click in that chat would.
   const sourceTabId = useAppStore(
