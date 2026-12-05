@@ -127,21 +127,28 @@ describe('worker_dispatches worktree lookup performance contract', () => {
       }
     }
     const getAllWorktreeMetaForHost = vi.fn(() => ({}))
+    const getAllWorktreeLineage = vi.fn(() => lineage)
+    const getAllWorkspaceLineage = vi.fn(() => ({}))
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: guard reads only these store members.
     const store = {
       getRepos: () => [],
-      getAllWorktreeLineage: () => lineage,
-      getAllWorkspaceLineage: () => ({}),
-      peekWorktreeMetaForHost: (id: string) =>
-        id === 'local-repo::/target' ? { instanceId: 'inst-target' } : undefined,
+      getAllWorktreeLineage,
+      getAllWorkspaceLineage,
+      peekWorktreeMetaForHost: (id: string) => ({ instanceId: `inst-${id}` }),
       getAllWorktreeMetaForHost
     } as unknown as RuntimeStore
 
+    const approvedNestedWorktrees = Array.from({ length: 75 }, (_, i) => ({
+      path: `/target/nested-${i}`
+    }))
     await refuseRemovalWithLiveChildWorkers({ getExistingOrchestrationDb: () => db }, store, {
       kind: 'worktree',
       selector: 'id:local-repo::/target',
-      hostId: 'local'
+      hostId: 'local',
+      approvedNestedWorktrees
     })
     expect(getAllWorktreeMetaForHost).toHaveBeenCalledTimes(0)
+    expect(getAllWorktreeLineage).toHaveBeenCalledTimes(1)
+    expect(getAllWorkspaceLineage).toHaveBeenCalledTimes(1)
   })
 })

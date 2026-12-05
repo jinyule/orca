@@ -7,11 +7,7 @@ import {
   folderWorkspaceKey,
   parseWorkspaceKey
 } from '../../../../shared/workspace/identity/workspace-scope'
-import {
-  splitWorktreeId,
-  worktreeIdentityKey,
-  worktreeIdsEqual
-} from '../../../../shared/worktree/id'
+import { splitWorktreeId, worktreeIdentityKey } from '../../../../shared/worktree/id'
 import type { RuntimeStore } from '../../construction/runtime-store-contract'
 
 type StoredWorktreeMeta = NonNullable<ReturnType<RuntimeStore['getWorktreeMeta']>>
@@ -99,19 +95,26 @@ export function formatWorktreeLabel(
   return trimmed.split(/[\\/]/).at(-1) || trimmed
 }
 
+export type WorktreeParentTarget = {
+  id: string
+  instanceId: string | undefined
+  label: string
+}
+
 export function collectWorkspaceLineageChildren(
   store: RuntimeStore,
   readMeta: WorktreeMetaLookup,
   children: Map<string, DiscoveredChild>,
-  parentLabel: string,
-  matchesParent: (parentKey: string, parentInstanceId: string | null | undefined) => boolean,
+  matchParentLabel: (
+    parentKey: string,
+    parentInstanceId: string | null | undefined
+  ) => string | null,
   inheritedHostId: ExecutionHostId | undefined
 ): void {
   for (const [key, edge] of Object.entries(store.getAllWorkspaceLineage?.() ?? {})) {
-    const scope = matchesParent(edge.parentWorkspaceKey, edge.parentInstanceId)
-      ? parseWorkspaceKey(edge.childWorkspaceKey || key)
-      : null
-    if (!scope) {
+    const parentLabel = matchParentLabel(edge.parentWorkspaceKey, edge.parentInstanceId)
+    const scope = parentLabel ? parseWorkspaceKey(edge.childWorkspaceKey || key) : null
+    if (!parentLabel || !scope) {
       continue
     }
     if (scope.type === 'worktree') {
@@ -141,17 +144,16 @@ export function collectWorktreeChildren(
   store: RuntimeStore,
   readMeta: WorktreeMetaLookup,
   children: Map<string, DiscoveredChild>,
-  parentWorktreeId: string,
-  parentInstanceId: string | undefined,
-  parentLabel: string,
+  parentsByKey: ReadonlyMap<string, WorktreeParentTarget>,
   hostId: ExecutionHostId | undefined
 ): void {
   for (const [key, edge] of Object.entries(store.getAllWorktreeLineage?.() ?? {})) {
+    const parent = parentsByKey.get(worktreeIdentityKey(edge.parentWorktreeId))
     if (
-      !worktreeIdsEqual(edge.parentWorktreeId, parentWorktreeId) ||
-      (parentInstanceId &&
+      !parent ||
+      (parent.instanceId &&
         edge.parentWorktreeInstanceId &&
-        edge.parentWorktreeInstanceId !== parentInstanceId)
+        edge.parentWorktreeInstanceId !== parent.instanceId)
     ) {
       continue
     }
@@ -165,7 +167,7 @@ export function collectWorktreeChildren(
       children.set(childKey, {
         worktreeId: childId,
         hostId: inferWorktreeChildHostId(store, readMeta, childId, hostId),
-        parentLabel
+        parentLabel: parent.label
       })
     }
   }
@@ -174,14 +176,19 @@ export function collectWorktreeChildren(
     store,
     readMeta,
     children,
-    parentLabel,
     (parentKey, edgeParentInstanceId) => {
       const scope = parseWorkspaceKey(parentKey)
-      return (
-        scope?.type === 'worktree' &&
-        worktreeIdsEqual(scope.worktreeId, parentWorktreeId) &&
-        !(parentInstanceId && edgeParentInstanceId && edgeParentInstanceId !== parentInstanceId)
-      )
+      if (scope?.type !== 'worktree') {
+        return null
+      }
+      const parent = parentsByKey.get(worktreeIdentityKey(scope.worktreeId))
+      if (
+        !parent ||
+        (parent.instanceId && edgeParentInstanceId && edgeParentInstanceId !== parent.instanceId)
+      ) {
+        return null
+      }
+      return parent.label
     },
     hostId
   )

@@ -9,8 +9,7 @@ import {
 import {
   composeWorktreeId,
   splitWorktreeId,
-  worktreeIdentityKey,
-  worktreeIdsEqual
+  worktreeIdentityKey
 } from '../../../../shared/worktree/id'
 import type { NestedWorktreeRemovalApproval } from '../../../../shared/worktree/removal/nested-removal'
 import type { OrcaRuntimeService } from '../../orca-runtime'
@@ -29,7 +28,8 @@ import {
   createWorktreeMetaLookup,
   formatFolderLabel,
   formatWorktreeLabel,
-  type DiscoveredChild
+  type DiscoveredChild,
+  type WorktreeParentTarget
 } from './live-child-worker-lineage'
 import { worktreePtyBelongsToHost, type WorktreePtyHostFence } from './worktree-pty-host-fence'
 
@@ -135,10 +135,11 @@ export async function refuseRemovalWithLiveChildWorkers(
       store,
       readMeta,
       children,
-      parentLabel,
       (edgeParentKey, edgeParentInstanceId) =>
         edgeParentKey === parentKey &&
-        !(edgeParentInstanceId && edgeParentInstanceId !== parent.folderWorkspaceId),
+        !(edgeParentInstanceId && edgeParentInstanceId !== parent.folderWorkspaceId)
+          ? parentLabel
+          : null,
       undefined
     )
   } else {
@@ -147,34 +148,31 @@ export async function refuseRemovalWithLiveChildWorkers(
     if (!target) {
       return
     }
-    const targetInstanceId = target.instanceId ?? readMeta(target.id, hostId)?.instanceId
-    const targetLabel = formatWorktreeLabel(readMeta, target.id, hostId, target.displayName)
-    collectWorktreeChildren(
-      store,
-      readMeta,
-      children,
-      target.id,
-      targetInstanceId,
-      targetLabel,
-      hostId
-    )
+    const parentsByKey = new Map<string, WorktreeParentTarget>([
+      [
+        worktreeIdentityKey(target.id),
+        {
+          id: target.id,
+          instanceId: target.instanceId ?? readMeta(target.id, hostId)?.instanceId,
+          label: formatWorktreeLabel(readMeta, target.id, hostId, target.displayName)
+        }
+      ]
+    ])
     const repoId = splitWorktreeId(target.id)?.repoId
     if (repoId && parent.approvedNestedWorktrees) {
       for (const nested of parent.approvedNestedWorktrees) {
         const nestedId = composeWorktreeId(repoId, nested.path)
-        if (!worktreeIdsEqual(nestedId, target.id)) {
-          collectWorktreeChildren(
-            store,
-            readMeta,
-            children,
-            nestedId,
-            readMeta(nestedId, hostId)?.instanceId,
-            formatWorktreeLabel(readMeta, nestedId, hostId),
-            hostId
-          )
+        const nestedKey = worktreeIdentityKey(nestedId)
+        if (!parentsByKey.has(nestedKey)) {
+          parentsByKey.set(nestedKey, {
+            id: nestedId,
+            instanceId: readMeta(nestedId, hostId)?.instanceId,
+            label: formatWorktreeLabel(readMeta, nestedId, hostId)
+          })
         }
       }
     }
+    collectWorktreeChildren(store, readMeta, children, parentsByKey, hostId)
   }
 
   if (children.size === 0) {
